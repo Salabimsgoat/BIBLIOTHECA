@@ -1,0 +1,80 @@
+@import url("https://fonts.googleapis.com/css2?family=Cinzel:wght@400;600;700&family=Cormorant+Garamond:ital,wght@0,400;0,500;0,600;1,400;1,500&family=EB+Garamond:ital,wght@0,400;0,500;1,400&family=Playfair+Display:ital,wght@0,500;0,700;1,500&display=swap");
+@import "tailwindcss";
+
+:root {
+  --bg: #0e0d0c;
+  --surface: #201812;
+  --gold: #c5a572;
+  --text: #e9dcc3;
+  --border: #55452f;
+  --radius: 4px;
+  color: var(--text);
+  background: var(--bg);
+  font-family: "Cormorant Garamond", Georgia, "Times New Roman", serif;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  overflow: hidden;
+  background:
+    radial-gradient(1200px 600px at 50% -10%, rgba(197, 165, 114, 0.08), transparent 60%),
+    var(--bg);
+}
+
+.font-display {
+  font-family: "Cinzel", Georgia, serif;
+}
+
+::selection {
+  background: rgba(197, 165, 114, 0.35);
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+
+/* Virada de página do leitor (flip próprio, CSS 3D) */
+@keyframes bibliotheca-flip-next {
+  from {
+    transform: rotateY(0deg);
+  }
+  to {
+    transform: rotateY(-178deg);
+  }
+}
+@keyframes bibliotheca-flip-prev {
+  from {
+    transform: rotateY(0deg);
+  }
+  to {
+    transform: rotateY(178deg);
+  }
+}
+.flip-next {
+  animation: bibliotheca-flip-next 0.62s cubic-bezier(0.3, 0.6, 0.4, 1) forwards;
+  backface-visibility: hidden;
+  transform-style: preserve-3d;
+}
+.flip-prev {
+  animation: bibliotheca-flip-prev 0.62s cubic-bezier(0.3, 0.6, 0.4, 1) forwards;
+  backface-visibility: hidden;
+  transform-style: preserve-3d;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .flip-next,
+  .flip-prev {
+    animation-duration: 0.01s;
+  }
+}

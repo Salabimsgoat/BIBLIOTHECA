@@ -1,0 +1,11 @@
+# Saída do tsc (npx tsc -p server/tsconfig.json)
+dist/
+
+# Estado local do servidor: refresh token do Google, catálogo e logs.
+# NUNCA commitar — contém credencial (refresh token) em texto puro.
+data/
+
+# Variáveis de ambiente locais do servidor, se usadas
+.env
+.env.*
+!.env.example

@@ -1,0 +1,67 @@
+{
+  "name": "bibliotheca",
+  "private": false,
+  "version": "1.1.0",
+  "type": "module",
+  "description": "BIBLIOTHECA — biblioteca digital comunitária com estante 3D (Three.js), leitor PDF (PDF.js) e integração Google Drive. Baseada em bookshelf-animation (MIT).",
+  "license": "MIT",
+  "author": "Adhyaay Karnwal",
+  "keywords": [
+    "biblioteca",
+    "bookshelf",
+    "three.js",
+    "pdf",
+    "react",
+    "google-drive",
+    "open-source"
+  ],
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -b && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc -b --pretty false && tsc -p server/tsconfig.json --noEmit",
+    "test": "node --import tsx --test src/lib/brief-shelf-motion.test.ts src/lib/brief-shelf-debut.test.ts src/lib/library.test.ts server/src/catalog.test.ts server/src/identify.test.ts server/src/auth.test.ts",
+    "server:dev": "tsx watch server/src/index.ts",
+    "server:build": "tsc -p server/tsconfig.json",
+    "server:start": "node server/dist/index.js",
+    "seed:pdfs": "python3 scripts/generate-seed-pdfs.py"
+  },
+  "dependencies": {
+    "clsx": "^2.1.1",
+    "cors": "^2.8.6",
+    "dotenv": "^18.0.10",
+    "express": "^5.3.0",
+    "googleapis": "^191.0.0",
+    "lucide-react": "^1.31.0",
+    "pdfjs-dist": "^6.5.438",
+    "react": "^19.2.8",
+    "react-dom": "^19.2.8",
+    "tailwind-merge": "^3.6.0",
+    "three": "^0.185.1"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.3",
+    "@types/cors": "^2.8.19",
+    "@types/express": "^5.0.6",
+    "@types/node": "^24.13.3",
+    "@types/react": "^19.2.17",
+    "@types/react-dom": "^19.2.3",
+    "@types/three": "^0.185.4",
+    "@vitejs/plugin-react": "^6.0.4",
+    "tailwindcss": "^4.3.3",
+    "tsx": "^4.23.12",
+    "typescript": "~5.9.3",
+    "vite": "^8.2.0"
+  },
+  "engines": {
+    "node": ">=22.5"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Japa0808/BIBLIOTHECA.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Japa0808/BIBLIOTHECA/issues"
+  },
+  "homepage": "https://japa0808.github.io/BIBLIOTHECA/"
+}

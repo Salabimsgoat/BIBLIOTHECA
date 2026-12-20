@@ -1,0 +1,40 @@
+# Dependências e build
+node_modules
+dist
+server/dist
+.vite
+coverage
+.DS_Store
+*.local
+
+# Segredos — NUNCA commitar. Client Secrets (Discord/Google), tokens e
+# chaves vivem só no .env do servidor / cofre da hospedagem.
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+credentials*.json
+client_secret*.json
+token*.json
+service-account*.json
+
+# Estado local do backend: refresh token do Drive universal, catálogo,
+# logs e SQLite (usuários/sessões). Nunca vai para o GitHub.
+server/data
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# Binários gerados/fora do snapshot do repositório: os PDFs-semente são
+# gerados no deploy (3 no Pages; 15 localmente via npm run seed:pdfs) e as
+# screenshots são material local de entrega, não do repo.
+public/books/*.pdf
+public/books/manifest.json
+docs/screenshot*.png
+
+__pycache__/
+*.pyc
