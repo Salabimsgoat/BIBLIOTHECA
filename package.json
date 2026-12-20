@@ -21,7 +21,7 @@
     "build": "tsc -b && vite build",
     "preview": "vite preview",
     "typecheck": "tsc -b --pretty false && tsc -p server/tsconfig.json --noEmit && tsc -p worker/tsconfig.json",
-    "test": "node --import tsx --test src/lib/brief-shelf-motion.test.ts src/lib/brief-shelf-debut.test.ts src/lib/library.test.ts src/lib/supabase.test.ts src/lib/storage.test.ts src/lib/openlibrary.test.ts server/src/catalog.test.ts server/src/identify.test.ts server/src/auth.test.ts worker/test/worker.test.ts",
+    "test": "node --import tsx --test src/lib/brief-shelf-motion.test.ts src/lib/brief-shelf-debut.test.ts src/lib/library.test.ts src/lib/auth-error.test.ts src/lib/supabase.test.ts src/lib/storage.test.ts src/lib/openlibrary.test.ts server/src/catalog.test.ts server/src/identify.test.ts server/src/auth.test.ts worker/test/worker.test.ts",
     "server:dev": "tsx watch server/src/index.ts",
     "server:build": "tsc -p server/tsconfig.json",
     "server:start": "node server/dist/index.js",

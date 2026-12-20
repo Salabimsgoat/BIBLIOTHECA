@@ -31,6 +31,7 @@ import {
   signInWithDiscord, signOutSupabase, signedPdfUrl, supabaseConfigured,
   syncPersonalLibrary, type SessionProfile,
 } from "./lib/supabase";
+import { captureAuthErrorFromUrl } from "./lib/auth-error";
 import type { BookOpenTransition, ShelfMode } from "./shelf/BriefingShelfEngine";
 
 // Backend (login Discord + Drive universal). Em dev, o padrão é o servidor
@@ -689,15 +690,9 @@ export default function App() {
   const controlCls =
     "rounded border border-[var(--border)] bg-black/35 px-2.5 py-1.5 text-sm outline-none focus:border-[var(--gold)]";
 
-  const authParam = new URLSearchParams(window.location.search).get("auth");
-  const authMessage =
-    authParam === "not-member"
-      ? "Sua conta Discord não é membro do servidor da comunidade. Peça um convite ao bibliotecário."
-      : authParam === "denied"
-        ? "O login foi cancelado no Discord. Quando quiser, tente de novo."
-        : authParam === "failed" || authParam === "invalid-state"
-          ? "O login não se completou. Tente novamente."
-          : null;
+  // Erro de retorno do login (Supabase/Discord): capturado uma vez e os
+  // parâmetros são limpos da URL — nada de voltar deslogado em silêncio.
+  const authError = captureAuthErrorFromUrl();
 
   // Enquanto consulta sessão/catálogo, não monta a estante (evita flash
   // do acervo-semente antes de saber se o acervo compartilhado exige login).
@@ -730,10 +725,13 @@ export default function App() {
               "Entre com o seu Discord e os livros já aparecem identificados, em ordem alfabética — " +
               "você nunca precisa conectar Drive nenhum."}
         </p>
-        {authMessage ? (
-          <p role="alert" className="mt-5 max-w-md rounded border border-[var(--gold)] bg-[var(--surface)] px-4 py-3 text-sm">
-            {authMessage}
-          </p>
+        {authError ? (
+          <div role="alert" className="mt-5 max-w-md rounded border border-[var(--gold)] bg-[var(--surface)] px-4 py-3 text-sm">
+            <p>{authError.message}</p>
+            {authError.detail ? (
+              <p className="mt-1.5 text-xs opacity-70">{authError.detail}</p>
+            ) : null}
+          </div>
         ) : null}
         {authStatus.configured ? (
           supabaseConfigured ? (
