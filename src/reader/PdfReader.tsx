@@ -105,6 +105,8 @@ export function PdfReader({
   const [searching, setSearching] = useState(false);
   const [sound, setSound] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [immersive, setImmersive] = useState(false); // fallback sem Fullscreen API
+  const [fullscreenNote, setFullscreenNote] = useState<string | null>(null);
   const [flip, setFlip] = useState<{ dir: 1 | -1; page: number; key: number } | null>(null);
   const [pageInput, setPageInput] = useState("1");
 
@@ -274,16 +276,44 @@ export function PdfReader({
   }, [doc, query]);
 
   const toggleFullscreen = useCallback(async () => {
+    const el = rootRef.current as (HTMLDivElement & {
+      webkitRequestFullscreen?: () => Promise<void> | void;
+    }) | null;
     try {
-      if (document.fullscreenElement) await document.exitFullscreen();
-      else await rootRef.current?.requestFullscreen();
-    } catch { /* tela cheia recusada */ }
+      if (document.fullscreenElement) {
+        await document.exitFullscreen();
+        return;
+      }
+      if (el?.requestFullscreen) {
+        await el.requestFullscreen();
+        return;
+      }
+      if (el?.webkitRequestFullscreen) {
+        await el.webkitRequestFullscreen();
+        return;
+      }
+      throw new Error("sem Fullscreen API");
+    } catch {
+      // iPhone Safari e afins não têm fullscreen de elemento: modo imersivo
+      // honesto (leitor ocupando a tela toda do site), sem fingir o nativo.
+      setImmersive((value) => {
+        const next = !value;
+        setFullscreenNote(next
+          ? "Este navegador não permite tela cheia de verdade; o leitor ocupou a tela do site."
+          : null);
+        return next;
+      });
+    }
   }, []);
 
   useEffect(() => {
     const onChange = () => setIsFullscreen(!!document.fullscreenElement);
     document.addEventListener("fullscreenchange", onChange);
-    return () => document.removeEventListener("fullscreenchange", onChange);
+    document.addEventListener("webkitfullscreenchange", onChange);
+    return () => {
+      document.removeEventListener("fullscreenchange", onChange);
+      document.removeEventListener("webkitfullscreenchange", onChange);
+    };
   }, []);
 
   const pageWidth = Math.max(
@@ -302,14 +332,17 @@ export function PdfReader({
     "flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--text)] opacity-80 transition hover:bg-white/10 hover:opacity-100";
 
   return (
-    <div ref={rootRef} className="flex h-full min-h-0 flex-col bg-[var(--bg)] text-[var(--text)]">
+    <div ref={rootRef}
+      className={`flex h-full min-h-0 flex-col bg-[var(--bg)] text-[var(--text)] ${
+        immersive ? "fixed inset-0 z-[60] h-dvh" : ""
+      }`}>
       {/* barra superior */}
       <header className="flex items-center gap-1 border-b border-[var(--border)] px-2 py-2 sm:gap-2 sm:px-4">
         <button type="button" className={iconBtn} onClick={onClose} aria-label="Fechar e devolver à estante">
           <X className="size-5" />
         </button>
         <div className="min-w-0 flex-1 px-1">
-          <p className="truncate font-display text-sm tracking-wide sm:text-base">{book.title}</p>
+          <p className="truncate font-display text-[clamp(0.8rem,2vw,0.95rem)] tracking-wide">{book.title}</p>
           <p className="truncate text-xs opacity-60">{book.author}</p>
         </div>
         <button type="button" className={iconBtn} onClick={() => void openOutline()} aria-label="Sumário">
@@ -337,11 +370,22 @@ export function PdfReader({
           onClick={() => setSound((s) => !s)}>
           {sound ? <Volume2 className="size-5" /> : <VolumeX className="size-5" />}
         </button>
-        <button type="button" className={iconBtn} aria-label="Tela cheia" onClick={() => void toggleFullscreen()}>
-          {isFullscreen ? <Minimize className="size-5" /> : <Maximize className="size-5" />}
+        <button type="button"
+          className="flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--gold)] px-2.5 py-1.5 text-xs tracking-wide text-[var(--gold)] transition hover:bg-[var(--gold)]/10"
+          aria-label={isFullscreen || immersive ? "Sair da tela cheia" : "Tela cheia"}
+          aria-pressed={isFullscreen || immersive}
+          title={isFullscreen || immersive ? "Sair da tela cheia" : "Tela cheia"}
+          onClick={() => void toggleFullscreen()}>
+          {isFullscreen || immersive ? <Minimize className="size-4" /> : <Maximize className="size-4" />}
+          <span className="hidden sm:inline">{isFullscreen || immersive ? "Sair" : "Tela cheia"}</span>
         </button>
       </header>
 
+      {fullscreenNote ? (
+        <p role="status" className="border-b border-[var(--border)] px-4 py-1.5 text-center text-xs opacity-75">
+          {fullscreenNote}
+        </p>
+      ) : null}
       <div className="relative flex min-h-0 flex-1">
         {/* painel lateral: sumário / busca / marcadores */}
         {panel !== "none" ? (

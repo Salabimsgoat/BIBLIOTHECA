@@ -1,7 +1,7 @@
 /** Bibliotheca — tipos do catálogo, acervo-semente, temas e lógica pura
  *  de busca/ordenação/agrupamento (testável sem navegador). */
 
-export type BookSource = "seed" | "upload" | "drive";
+export type BookSource = "seed" | "upload" | "drive" | "supabase";
 
 export interface LibraryBook {
   id: string;
@@ -17,6 +17,13 @@ export interface LibraryBook {
   pdfUrl?: string;
   /** Id do arquivo no Google Drive (source === "drive"). */
   driveId?: string;
+  /** Caminho do PDF no bucket privado do Supabase (source === "supabase"). */
+  storagePath?: string;
+  /** Caminho da capa no bucket privado do Supabase, se houver. */
+  coverPath?: string | null;
+  isbn?: string;
+  openLibraryWorkKey?: string;
+  openLibraryEditionKey?: string;
   /** Capa extraída da 1ª página do PDF ou URL definida pelo admin. */
   coverImage?: string | null;
   coverColor: string;
@@ -34,62 +41,18 @@ export interface CatalogFilter {
   sort: SortMode;
 }
 
-const seed = (
-  id: string, title: string, author: string, category: string, year: number,
-  pages: number, coverColor: string, gutenbergId: number, description: string,
-  language = "Português",
-): LibraryBook => ({
-  id: `seed-${id}`,
-  title, author, category, year, pages, coverColor, description, language,
-  source: "seed",
-  pdfUrl: `${import.meta.env?.BASE_URL ?? "/"}books/${id}.pdf`,
-  addedAt: "2026-01-01T00:00:00.000Z",
-  provenance: `Project Gutenberg nº ${gutenbergId} — texto de domínio público, edição digital da Bibliotheca`,
-});
-
-/** Acervo inicial: obras reais de domínio público (PDFs em public/books,
- *  gerados por scripts/generate-seed-pdfs.py a partir do Project Gutenberg). */
-const ALL_SEED_BOOKS: LibraryBook[] = [
-  seed("dom-casmurro", "Dom Casmurro", "Machado de Assis", "Literatura Brasileira", 1899, 295, "#3a2418", 55752, "Bentinho narra, já velho e casmurro, a história do seu amor por Capitu — e da dúvida que o corrói. Traiu ou não traiu?"),
-  seed("memorias-postumas", "Memórias Póstumas de Brás Cubas", "Machado de Assis", "Literatura Brasileira", 1881, 281, "#2c1e33", 54829, "Um defunto autor conta a própria vida com a pena da galhofa e a tinta da melancolia. O marco do realismo brasileiro."),
-  seed("quincas-borba", "Quincas Borba", "Machado de Assis", "Literatura Brasileira", 1891, 350, "#1f2d24", 55682, "Rubião herda a fortuna e a filosofia do Humanitismo: 'ao vencedor, as batatas'."),
-  seed("frankenstein", "Frankenstein", "Mary Shelley", "Clássicos Góticos", 1818, 279, "#16202b", 84, "Victor Frankenstein dá vida a uma criatura — e foge dela. O romance que fundou a ficção científica e o terror moderno.", "Inglês"),
-  seed("dracula", "Dracula", "Bram Stoker", "Clássicos Góticos", 1897, 569, "#33141a", 345, "Cartas, diários e recortes de jornal contam a vinda do Conde Drácula da Transilvânia para Londres.", "Inglês"),
-  seed("dorian-gray", "The Picture of Dorian Gray", "Oscar Wilde", "Clássicos Góticos", 1890, 303, "#2e2440", 174, "Um retrato envelhece no lugar do modelo. Beleza, vaidade e decadência na Londres vitoriana.", "Inglês"),
-  seed("pride-and-prejudice", "Pride and Prejudice", "Jane Austen", "Romance & Mistério", 1813, 502, "#40301c", 1342, "Elizabeth Bennet e Mr. Darcy entre orgulho, preconceito e a comédia de costumes da Inglaterra rural.", "Inglês"),
-  seed("sherlock-holmes", "The Adventures of Sherlock Holmes", "Arthur Conan Doyle", "Romance & Mistério", 1892, 413, "#1d2b2b", 1661, "Doze casos do detetive de Baker Street, incluindo 'Um Escândalo na Boêmia' e 'A Liga dos Cabeças Vermelhas'.", "Inglês"),
-  seed("alice-wonderland", "Alice's Adventures in Wonderland", "Lewis Carroll", "Fantasia & Aventura", 1865, 113, "#243447", 11, "Alice segue o Coelho Branco e cai num mundo de lógica invertida, chás malucos e Rainhas de Copas.", "Inglês"),
-  seed("treasure-island", "Treasure Island", "Robert Louis Stevenson", "Fantasia & Aventura", 1883, 262, "#33270f", 120, "Mapa do tesouro, piratas e Long John Silver: a aventura marítima definitiva.", "Inglês"),
-  seed("time-machine", "The Time Machine", "H. G. Wells", "Fantasia & Aventura", 1895, 120, "#1c2433", 35, "Um inventor viaja ao ano 802.701 e encontra Eloi e Morlocks. Nasce a máquina do tempo.", "Inglês"),
-  seed("meditations", "Meditations", "Marcus Aurelius", "Filosofia & Ensaios", 180, 261, "#2b2118", 2680, "As anotações privadas do imperador-filósofo: estoicismo prático sobre morte, dever e serenidade.", "Inglês (tradução)"),
-  seed("zarathustra", "Thus Spake Zarathustra", "Friedrich Nietzsche", "Filosofia & Ensaios", 1883, 523, "#26182e", 1998, "Zaratustra desce da montanha para anunciar o além-do-homem e a morte de Deus.", "Inglês (tradução)"),
-  seed("leaves-of-grass", "Leaves of Grass", "Walt Whitman", "Poesia & Épico", 1855, 623, "#20301e", 1322, "O canto de si mesmo: a poesia democrática e corporal de Whitman, em verso livre.", "Inglês"),
-  seed("beowulf", "Beowulf", "Anônimo (trad. J. Lesslie Hall)", "Poesia & Épico", 1000, 209, "#2f1f16", 16328, "O herói geata enfrenta Grendel, sua mãe e um dragão. O grande épico do inglês antigo.", "Inglês (tradução)"),
-];
-
 /**
- * Subconjunto opcional do acervo-semente para publicações enxutas.
- * `VITE_SEED_BOOKS=dom-casmurro,frankenstein,alice-wonderland` (slugs, sem o
- * prefixo `seed-`) faz o build mostrar só esses volumes — usado no GitHub
- * Pages, onde o deploy gera apenas esses 3 PDFs. Sem a variável (dev local,
- * testes), o acervo completo de 15 obras continua disponível. Slugs
- * desconhecidos são ignorados; se nenhum casar, cai para o acervo completo
- * em vez de publicar uma estante vazia por erro de digitação.
+ * Acervo-semente: vazio por decisão do bibliotecário (20/12/2026) — os
+ * livros antigos/de demonstração foram removidos e o acervo começa do
+ * zero; quem povoa a estante é o admin, upando os PDFs pelo painel
+ * (Supabase). Nenhum PDF de livro é versionado nem gerado no deploy.
  */
-const seedSelection = (
-  (import.meta.env?.VITE_SEED_BOOKS as string | undefined) ?? ""
-)
-  .split(",")
-  .map((slug) => slug.trim().replace(/^seed-/, ""))
-  .filter(Boolean);
-const selectedSeedBooks = seedSelection.length
-  ? ALL_SEED_BOOKS.filter((book) => seedSelection.includes(book.id.replace(/^seed-/, "")))
-  : ALL_SEED_BOOKS;
+export const SEED_BOOKS: LibraryBook[] = [];
 
-export const SEED_BOOKS: LibraryBook[] =
-  selectedSeedBooks.length > 0 ? selectedSeedBooks : ALL_SEED_BOOKS;
-
-export const DEFAULT_CATEGORIES = [...new Set(SEED_BOOKS.map((b) => b.category))];
+export const DEFAULT_CATEGORIES = [
+  "Literatura Brasileira", "Clássicos Góticos", "Romance & Mistério",
+  "Fantasia & Aventura", "Filosofia & Ensaios", "Poesia & Épico",
+];
 
 function normalize(text: string): string {
   return text.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();

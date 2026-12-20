@@ -1,0 +1,20 @@
+# Bibliotheca — Worker assinador do R2. Passo a passo: docs/R2.md
+# Segredos NÃO vão aqui: use `wrangler secret put NOME` para
+# R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY e (opcionais)
+# SUPABASE_SERVICE_ROLE_KEY / SUPABASE_JWT_SECRET.
+name = "bibliotheca-r2"
+main = "src/index.ts"
+compatibility_date = "2026-12-20"
+
+[vars]
+# Preencha com os seus valores (não são segredos):
+R2_ACCOUNT_ID = "SEU_ACCOUNT_ID_CLOUDFLARE"
+R2_BUCKET = "bibliotheca-books"
+SUPABASE_URL = "https://SEU-PROJETO.supabase.co"
+SUPABASE_ANON_KEY = "SUA_ANON_KEY_PUBLICA"
+ALLOWED_ORIGINS = "https://salabimsgoat.github.io,http://localhost:5173,http://127.0.0.1:5173"
+
+# Binding para delete/import de capa direto no bucket privado.
+[[r2_buckets]]
+binding = "BOOKS"
+bucket_name = "bibliotheca-books"

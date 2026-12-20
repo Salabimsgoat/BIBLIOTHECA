@@ -36,7 +36,8 @@ export async function extractPdfMeta(file: Blob): Promise<ExtractedMeta> {
     try {
       const page = await doc.getPage(1);
       const base = page.getViewport({ scale: 1 });
-      const scale = 420 / base.width;
+      // Capa em boa resolução (estante 3D + detalhe), sem exagero de peso.
+      const scale = 720 / base.width;
       const viewport = page.getViewport({ scale });
       const canvas = document.createElement("canvas");
       canvas.width = Math.ceil(viewport.width);
@@ -44,7 +45,10 @@ export async function extractPdfMeta(file: Blob): Promise<ExtractedMeta> {
       const ctx = canvas.getContext("2d");
       if (ctx) {
         await page.render({ canvas, canvasContext: ctx, viewport }).promise;
-        coverDataUrl = canvas.toDataURL("image/jpeg", 0.82);
+        const webp = canvas.toDataURL("image/webp", 0.85);
+        coverDataUrl = webp.startsWith("data:image/webp")
+          ? webp
+          : canvas.toDataURL("image/jpeg", 0.85);
       }
       page.cleanup();
     } catch { /* capa procedural assume */ }

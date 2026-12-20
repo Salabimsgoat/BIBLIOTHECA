@@ -15,6 +15,9 @@ const AdminPanel = lazy(() =>
 const PdfReader = lazy(() =>
   import("./reader/PdfReader").then((m) => ({ default: m.PdfReader })),
 );
+const SupabaseAdmin = lazy(() =>
+  import("./components/SupabaseAdmin").then((m) => ({ default: m.SupabaseAdmin })),
+);
 import {
   DEFAULT_CATEGORIES, SEED_BOOKS, THEME_PRESETS, filterBooks, loadLocal, saveLocal,
   type LibraryBook, type LibraryTheme, type LogEntry, type ReadingProgress, type SortMode,
@@ -23,6 +26,11 @@ import {
   deleteUploadedBook, getUploadedFile, listUploadedBooks, saveUploadedBook, updateUploadedBook,
 } from "./lib/store";
 import { colorForSeed, titleFromFilename } from "./lib/library";
+import {
+  checkIsAdmin, fetchCatalog, fetchPersonalLibrary, getSupabase, profileFromUser,
+  signInWithDiscord, signOutSupabase, signedPdfUrl, supabaseConfigured,
+  syncPersonalLibrary, type SessionProfile,
+} from "./lib/supabase";
 import type { BookOpenTransition, ShelfMode } from "./shelf/BriefingShelfEngine";
 
 // Backend (login Discord + Drive universal). Em dev, o padrão é o servidor
@@ -61,6 +69,8 @@ export default function App() {
   const [theme, setTheme] = useState<LibraryTheme>(() => loadLocal("theme", THEME_PRESETS[0]!));
   const [uploads, setUploads] = useState<LibraryBook[]>([]);
   const [driveBooks, setDriveBooks] = useState<LibraryBook[]>([]);
+  const [supabaseBooks, setSupabaseBooks] = useState<LibraryBook[]>([]);
+  const [profile, setProfile] = useState<SessionProfile | null>(null);
   const [overrides, setOverrides] = useState<Overrides>(() => loadLocal("overrides", {}));
   const [hidden, setHidden] = useState<string[]>(() => loadLocal("hidden", []));
   const [categories, setCategories] = useState<string[]>(
@@ -154,10 +164,11 @@ export default function App() {
 
   // Acervo compartilhado (Drive universal) substitui o acervo-semente de
   // demonstração. Logado sem sync ainda = estante vazia honesta, sem seed.
-  const sharedMode = driveBooks.length > 0 || Boolean(sessionUser);
+  const sharedMode = driveBooks.length > 0 || Boolean(sessionUser) || supabaseConfigured;
   const allBooks = useMemo(
-    () => [...(sharedMode ? [] : SEED_BOOKS), ...uploads, ...driveBooks].map(applyOverrides),
-    [sharedMode, uploads, driveBooks, applyOverrides],
+    () => [...(sharedMode ? [] : SEED_BOOKS), ...uploads, ...driveBooks, ...supabaseBooks]
+      .map(applyOverrides),
+    [sharedMode, uploads, driveBooks, supabaseBooks, applyOverrides],
   );
   const visibleBooks = useMemo(
     () => allBooks.filter((b) => !hidden.includes(b.id)),
@@ -326,6 +337,12 @@ export default function App() {
   }, [adminToken]);
 
   const refreshDrive = useCallback(async () => {
+    if (supabaseConfigured) {
+      // Caminho principal: Supabase (Auth Discord + Postgres + Storage).
+      // Sessão/catálogo são cuidados pelo efeito do Supabase abaixo.
+      setBackendError(null);
+      return;
+    }
     if (!API_URL) {
       // Publicação estática (ex.: GitHub Pages): demonstração honesta com o
       // acervo de domínio público, sem chamadas a um backend inexistente e
@@ -335,10 +352,9 @@ export default function App() {
       setDriveStatus(null);
       setDriveBooks([]);
       setBackendError(
-        "Publicação estática sem backend (ex.: GitHub Pages): a estante roda em " +
-        "demonstração com o acervo de domínio público. Login Discord + acervo do " +
-        "Drive universal exigem o servidor Node hospedado com HTTPS e VITE_API_URL " +
-        "apontando para ele — ver README, seção Deploy.",
+        "Banco ainda não conectado nesta publicação: a estante começa vazia, " +
+        "aguardando a configuração do Supabase (login Discord + acervo). " +
+        "Passo a passo em docs/SUPABASE.md — nenhum login é simulado.",
       );
       setAuthLoading(false);
       setCatalogLoading(false);
@@ -386,9 +402,9 @@ export default function App() {
       setDriveStatus(null);
       setDriveBooks([]);
       setBackendError(
-        `Sem resposta de ${API_URL}. Sem backend, a estante roda em demonstração local ` +
-        "com o acervo de domínio público. Para login Discord + Drive universal, rode " +
-        "`npm run server:dev` e configure docs/DISCORD_E_DRIVE.md.",
+        `Sem resposta de ${API_URL}. A estante fica vazia até o banco ser ` +
+        "conectado (Supabase, docs/SUPABASE.md) ou o backend legado subir " +
+        "(`npm run server:dev`, docs/DISCORD_E_DRIVE.md).",
       );
     } finally {
       setAuthLoading(false);
@@ -397,6 +413,95 @@ export default function App() {
   }, [api]);
 
   useEffect(() => { void refreshDrive(); }, [refreshDrive]);
+
+  /* ---------- Supabase: sessão Discord, catálogo e biblioteca pessoal ---------- */
+  const loadSupabaseCatalog = useCallback(async () => {
+    setCatalogLoading(true);
+    try {
+      setSupabaseBooks(await fetchCatalog());
+      setBackendError(null);
+    } catch (e) {
+      setSupabaseBooks([]);
+      setBackendError(e instanceof Error ? e.message : "Não consegui ler o catálogo.");
+    } finally {
+      setCatalogLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!supabaseConfigured) return;
+    const supabase = getSupabase();
+    let cancelled = false;
+    const applySession = async (user: Parameters<typeof profileFromUser>[0] | null) => {
+      if (cancelled) return;
+      if (!user) {
+        setProfile(null);
+        setSessionUser(null);
+        setSupabaseBooks([]);
+        setAuthStatus({ configured: true, required: true });
+        setAuthLoading(false);
+        setCatalogLoading(false);
+        return;
+      }
+      const isAdmin = await checkIsAdmin().catch(() => false);
+      if (cancelled) return;
+      const nextProfile = profileFromUser(user, isAdmin);
+      setProfile(nextProfile);
+      setSessionUser({
+        discordId: nextProfile.discordId ?? nextProfile.userId,
+        username: nextProfile.username,
+        displayName: nextProfile.displayName,
+        avatarUrl: nextProfile.avatarUrl,
+        isAdmin,
+      });
+      setAuthStatus({ configured: true, required: true, adminConfigured: true });
+      setAuthLoading(false);
+      await loadSupabaseCatalog();
+      try {
+        const remote = await fetchPersonalLibrary();
+        if (cancelled) return;
+        setFavorites((prev) => [...new Set([...prev, ...remote.favorites])]);
+        setProgress((prev) => {
+          const merged = { ...prev };
+          for (const [id, entry] of Object.entries(remote.progress)) {
+            if (!merged[id] || entry.updatedAt > merged[id]!.updatedAt) merged[id] = entry;
+          }
+          return merged;
+        });
+        setBookmarks((prev) => {
+          const merged = { ...prev };
+          for (const [id, pages] of Object.entries(remote.bookmarks)) {
+            merged[id] = [...new Set([...(merged[id] ?? []), ...pages])];
+          }
+          return merged;
+        });
+      } catch { /* biblioteca pessoal é opcional; catálogo já carregou */ }
+    };
+    void supabase.auth.getSession()
+      .then(({ data }) => applySession(data.session?.user ?? null))
+      .catch(() => { if (!cancelled) { setAuthLoading(false); setCatalogLoading(false); } });
+    const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => {
+      void applySession(session?.user ?? null);
+    });
+    return () => { cancelled = true; listener.subscription.unsubscribe(); };
+  }, [loadSupabaseCatalog]);
+
+  /* espelha favoritos/progresso/marcadores no Supabase (RLS: só os seus) */
+  useEffect(() => {
+    if (!supabaseConfigured || !profile) return;
+    const t = window.setTimeout(() => {
+      void syncPersonalLibrary(profile.userId, { favorites, progress, bookmarks })
+        .catch(() => undefined);
+    }, 800);
+    return () => window.clearTimeout(t);
+  }, [profile, favorites, progress, bookmarks]);
+
+  const loginDiscord = useCallback(() => {
+    if (supabaseConfigured) {
+      void signInWithDiscord().catch((e: unknown) =>
+        notify(e instanceof Error ? e.message : "Não consegui iniciar o login."));
+    }
+  }, [notify]);
 
   /* biblioteca pessoal (favoritos/progresso/marcadores) por usuário Discord */
   useEffect(() => {
@@ -443,6 +548,14 @@ export default function App() {
   }, [sessionUser, favorites, progress, bookmarks]);
 
   const logout = useCallback(async () => {
+    if (supabaseConfigured) {
+      await signOutSupabase().catch(() => undefined);
+      setProfile(null);
+      setSessionUser(null);
+      setSupabaseBooks([]);
+      notify("Você saiu. Até a próxima leitura.");
+      return;
+    }
     await fetch(`${API_URL}/api/auth/logout`, { method: "POST", credentials: "include" })
       .catch(() => undefined);
     librarySyncedFor.current = null;
@@ -547,6 +660,12 @@ export default function App() {
       if (!blob) throw new Error("Arquivo não encontrado no IndexedDB deste navegador.");
       return blob.arrayBuffer();
     }
+    if (book.source === "supabase" && book.storagePath) {
+      const url = await signedPdfUrl(book.storagePath);
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(`Falha ao baixar o PDF (${res.status}).`);
+      return res.arrayBuffer();
+    }
     if (!book.pdfUrl) throw new Error("Este volume não tem arquivo associado.");
     const res = await fetch(book.pdfUrl, { credentials: "include" });
     if (!res.ok) throw new Error(`Falha ao baixar o PDF (${res.status}).`);
@@ -604,9 +723,12 @@ export default function App() {
         <p className="mt-3 tracking-[0.25em] italic opacity-70">In Libris, Lux.</p>
         <div className="my-8 h-px w-56 bg-[var(--border)]" />
         <p className="max-w-md leading-relaxed opacity-85">
-          O acervo vive numa única conta do Google Drive, cuidada pelo bibliotecário.
-          Entre com o seu Discord e os livros já aparecem identificados, em ordem alfabética —
-          você nunca precisa conectar Drive nenhum.
+          {supabaseConfigured
+            ? "O acervo vive no banco da comunidade, cuidado pelo bibliotecário. " +
+              "Entre com o seu Discord e os livros já aparecem identificados, em ordem alfabética."
+            : "O acervo vive numa única conta do Google Drive, cuidada pelo bibliotecário. " +
+              "Entre com o seu Discord e os livros já aparecem identificados, em ordem alfabética — " +
+              "você nunca precisa conectar Drive nenhum."}
         </p>
         {authMessage ? (
           <p role="alert" className="mt-5 max-w-md rounded border border-[var(--gold)] bg-[var(--surface)] px-4 py-3 text-sm">
@@ -614,10 +736,17 @@ export default function App() {
           </p>
         ) : null}
         {authStatus.configured ? (
+          supabaseConfigured ? (
+            <button type="button" onClick={loginDiscord}
+              className="mt-8 flex cursor-pointer items-center gap-2.5 rounded border border-[var(--gold)] bg-[var(--gold)]/10 px-6 py-3 font-display tracking-[0.2em] text-[var(--gold)] uppercase transition hover:bg-[var(--gold)]/20">
+              <LogIn className="size-5" /> Entrar com Discord
+            </button>
+          ) : (
           <a href={`${API_URL}/api/auth/discord`}
             className="mt-8 flex items-center gap-2.5 rounded border border-[var(--gold)] bg-[var(--gold)]/10 px-6 py-3 font-display tracking-[0.2em] text-[var(--gold)] uppercase transition hover:bg-[var(--gold)]/20">
             <LogIn className="size-5" /> Entrar com Discord
           </a>
+          )
         ) : (
           <div className="mt-8 max-w-md rounded border border-[var(--border)] bg-[var(--surface)]/80 px-5 py-4 text-left text-sm">
             <p className="text-[var(--gold)]">Login Discord ainda não configurado no servidor.</p>
@@ -633,9 +762,11 @@ export default function App() {
             Entrar como usuário de desenvolvimento (bypass local rotulado)
           </button>
         ) : null}
-        <a href="#/admin" className="mt-10 text-sm opacity-60 underline-offset-4 transition hover:text-[var(--gold)] hover:underline">
-          Sala do bibliotecário
-        </a>
+        {!supabaseConfigured ? (
+          <a href="#/admin" className="mt-10 text-sm opacity-60 underline-offset-4 transition hover:text-[var(--gold)] hover:underline">
+            Sala do bibliotecário
+          </a>
+        ) : null}
         {toast ? <div role="status" className="fixed bottom-5 left-1/2 w-[calc(100%-2rem)] max-w-md -translate-x-1/2 rounded border border-[var(--gold)] bg-[var(--surface)] px-4 py-3 text-sm shadow-2xl">{toast}</div> : null}
       </div>
     );
@@ -646,6 +777,38 @@ export default function App() {
       <style>{`.font-display { font-family: ${theme.fontDisplay}; }`}</style>
 
       {view === "admin" ? (
+        supabaseConfigured ? (
+          profile?.isAdmin ? (
+            <Suspense fallback={<p className="p-10 text-center tracking-widest text-[var(--gold)]">Abrindo a sala do bibliotecário…</p>}>
+              <SupabaseAdmin
+                profile={profile}
+                books={supabaseBooks}
+                categories={allCategories}
+                onCatalogChange={loadSupabaseCatalog}
+                onBack={() => { window.location.hash = "#/"; }}
+                notify={notify}
+              />
+            </Suspense>
+          ) : (
+            <div className="flex h-full flex-col items-center justify-center px-6 text-center">
+              <p className="font-display text-2xl tracking-widest text-[var(--gold)]">SALA DO BIBLIOTECÁRIO</p>
+              <p className="mt-3 max-w-md opacity-80">
+                {profile
+                  ? "Sua conta Discord não é admin do acervo. O painel de upload é só do bibliotecário — e a trava é o banco (RLS), não só esta tela."
+                  : "Entre com o Discord do bibliotecário para upar livros. Conta comum não vê nem usa este painel."}
+              </p>
+              {!profile ? (
+                <button type="button" onClick={loginDiscord}
+                  className="mt-5 flex cursor-pointer items-center gap-2 rounded border border-[var(--gold)] px-4 py-2 text-[var(--gold)]">
+                  <LogIn className="size-4" /> Entrar com Discord
+                </button>
+              ) : null}
+              <a href="#/" className="mt-5 text-sm opacity-70 underline-offset-4 hover:text-[var(--gold)] hover:underline">
+                Voltar à estante
+              </a>
+            </div>
+          )
+        ) : (
         <Suspense fallback={<p className="p-10 text-center tracking-widest text-[var(--gold)]">Abrindo a sala do bibliotecário…</p>}>
         <AdminPanel
           books={visibleBooks}
@@ -657,6 +820,7 @@ export default function App() {
           onBack={() => { window.location.hash = "#/"; }}
         />
         </Suspense>
+        )
       ) : (
         <>
           <header className="relative z-20 border-b border-[var(--border)] bg-[var(--bg)]/92 px-4 pt-4 pb-3 backdrop-blur sm:px-6">
@@ -688,12 +852,18 @@ export default function App() {
                       <LogOut className="size-4" />
                     </button>
                   </span>
+                ) : supabaseConfigured ? (
+                  <button type="button" onClick={loginDiscord}
+                    className="flex cursor-pointer items-center gap-1.5 rounded border border-[var(--gold)] px-2.5 py-1.5 text-sm text-[var(--gold)] transition hover:bg-[var(--gold)]/10">
+                    <LogIn className="size-4" /> <span className="hidden sm:inline">Entrar com Discord</span>
+                  </button>
                 ) : authStatus?.configured ? (
                   <a href={`${API_URL}/api/auth/discord`}
                     className="flex items-center gap-1.5 rounded border border-[var(--gold)] px-2.5 py-1.5 text-sm text-[var(--gold)] transition hover:bg-[var(--gold)]/10">
                     <LogIn className="size-4" /> <span className="hidden sm:inline">Entrar com Discord</span>
                   </a>
                 ) : null}
+                {!supabaseConfigured ? (
                 <label className="flex cursor-pointer items-center gap-1.5 rounded border border-[var(--border)] px-2.5 py-1.5 text-sm transition hover:border-[var(--gold)] hover:text-[var(--gold)]">
                   <Upload className="size-4" /> <span className="hidden sm:inline">Enviar PDF</span>
                   <input type="file" accept="application/pdf" multiple className="hidden"
@@ -707,24 +877,31 @@ export default function App() {
                       e.target.value = "";
                     }} />
                 </label>
+                ) : null}
+                {!supabaseConfigured || profile?.isAdmin ? (
                 <a href="#/admin"
                   className="flex items-center gap-1.5 rounded border border-[var(--border)] px-2.5 py-1.5 text-sm transition hover:border-[var(--gold)] hover:text-[var(--gold)]">
                   <Settings className="size-4" /> <span className="hidden sm:inline">Bibliotecário</span>
                 </a>
+                ) : null}
               </div>
             </div>
             <p className="mt-2.5 text-xs tracking-wide opacity-65" role="status">
               {authLoading || catalogLoading
                 ? "Consultando o acervo da comunidade…"
-                : driveBooks.length > 0
-                  ? `Acervo compartilhado do Drive universal · ${driveBooks.length} volumes identificados, em ordem alfabética`
-                  : sessionUser
-                    ? "Você entrou, mas o acervo ainda está vazio: aguardando o bibliotecário conectar o Drive universal e sincronizar."
-                    : backendError
-                      ? API_URL
-                        ? "Demonstração local — acervo de domínio público deste navegador (backend não alcançado)."
-                        : "Demonstração pública — acervo de domínio público. Login Discord e acervo do Drive ainda não estão conectados nesta publicação."
-                      : "Demonstração local — acervo de domínio público. O acervo da comunidade aparece após login Discord + sync do Drive universal."}
+                : supabaseConfigured
+                  ? supabaseBooks.length > 0
+                    ? `Acervo da comunidade · ${supabaseBooks.length} volumes, em ordem alfabética`
+                    : profile?.isAdmin
+                      ? "Acervo vazio por enquanto — upe os primeiros PDFs na sala do bibliotecário."
+                      : "O acervo ainda está sendo organizado pelo bibliotecário."
+                  : driveBooks.length > 0
+                    ? `Acervo compartilhado do Drive universal · ${driveBooks.length} volumes identificados, em ordem alfabética`
+                    : sessionUser
+                      ? "Você entrou, mas o acervo ainda está vazio: aguardando o bibliotecário conectar o Drive universal e sincronizar."
+                      : backendError
+                        ? "Banco ainda não conectado nesta publicação — a estante começa vazia, sem livros de demonstração."
+                        : "Estante vazia. O acervo da comunidade aparece após conectar o banco (docs/SUPABASE.md)."}
             </p>
             <div className="mt-3 flex gap-2 overflow-x-auto pb-1">
               <label className="relative min-w-44 flex-1 sm:max-w-72">
@@ -757,12 +934,24 @@ export default function App() {
           <main className="relative min-h-0 flex-1">
             {filtered.length === 0 ? (
               <div className="flex h-full flex-col items-center justify-center px-6 text-center">
-                <p className="font-display text-2xl tracking-widest text-[var(--gold)]">ESTANTE VAZIA</p>
-                <p className="mt-3 max-w-md opacity-70">
-                  {sessionUser && driveBooks.length === 0 && !query && category === "all" && !favoritesOnly
-                    ? "O Drive universal ainda não foi sincronizado pelo bibliotecário. Assim que ele conectar a conta e sincronizar, os livros aparecem aqui identificados e em ordem alfabética."
-                    : "Nenhum volume corresponde à busca. Limpe os filtros ou envie um PDF para começar a sua prateleira."}
+                <p className="text-xs tracking-[0.4em] text-[var(--gold)] uppercase">In Libris, Lux.</p>
+                <p className="mt-3 font-display text-xl tracking-widest text-[var(--gold)] sm:text-2xl">A ESTANTE AGUARDA OS PRIMEIROS VOLUMES</p>
+                <div className="my-5 h-px w-44 bg-[var(--border)]" />
+                <p className="max-w-md leading-relaxed opacity-75">
+                  {query || category !== "all" || favoritesOnly
+                    ? "Nenhum volume corresponde à busca. Limpe os filtros para ver a estante inteira."
+                    : profile?.isAdmin
+                      ? "O acervo começa do zero: upe os primeiros PDFs na sala do bibliotecário e eles aparecem aqui para toda a comunidade, em ordem alfabética."
+                      : supabaseConfigured
+                        ? "O acervo ainda está sendo organizado pelo bibliotecário. Assim que os primeiros livros forem upados, eles aparecem aqui identificados e em ordem alfabética."
+                        : "O banco ainda não foi conectado nesta publicação, então a estante começa vazia — sem livros de demonstração. O passo a passo está em docs/SUPABASE.md."}
                 </p>
+                {profile?.isAdmin && !query && category === "all" && !favoritesOnly ? (
+                  <a href="#/admin"
+                    className="mt-5 flex items-center gap-2 rounded border border-[var(--gold)] bg-[var(--gold)]/10 px-4 py-2 font-display text-sm tracking-widest text-[var(--gold)] uppercase transition hover:bg-[var(--gold)]/20">
+                    <Upload className="size-4" /> Upar os primeiros PDFs
+                  </a>
+                ) : null}
                 <button type="button"
                   className="mt-5 cursor-pointer rounded border border-[var(--gold)] px-4 py-2 text-[var(--gold)]"
                   onClick={() => {
@@ -791,41 +980,41 @@ export default function App() {
                 {activeBook && !isReading ? (
                   <section
                     aria-live="polite"
-                    className="absolute right-3 bottom-3 left-3 z-20 mx-auto max-w-3xl rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)]/88 p-4 shadow-2xl backdrop-blur sm:right-6 sm:bottom-5 sm:left-6 sm:p-5"
+                    className="absolute right-3 bottom-3 left-3 z-20 mx-auto max-w-xl rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)]/88 px-3.5 py-3 shadow-2xl backdrop-blur sm:right-6 sm:bottom-4 sm:left-6 sm:px-4 sm:py-3.5"
                   >
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0">
-                        <p className="text-[11px] tracking-[0.3em] text-[var(--gold)] uppercase">
+                        <p className="text-[10px] tracking-[0.24em] text-[var(--gold)] uppercase">
                           {activeBook.category}
                           {activeBook.year ? ` · ${activeBook.year}` : ""}
                           {activeBook.pages ? ` · ${activeBook.pages} págs.` : ""}
                         </p>
-                        <h2 className="mt-1 truncate font-display text-xl sm:text-2xl">{activeBook.title}</h2>
-                        <p className="italic opacity-75">{activeBook.author}</p>
+                        <h2 className="mt-0.5 truncate font-display text-[clamp(0.95rem,2.4vw,1.2rem)] leading-tight">{activeBook.title}</h2>
+                        <p className="truncate text-sm italic opacity-75">{activeBook.author}</p>
                       </div>
                       <button type="button" aria-label="Favoritar"
                         aria-pressed={favorites.includes(activeBook.id)}
                         onClick={() => toggleFavorite(activeBook.id)}
-                        className="shrink-0 cursor-pointer rounded-full border border-[var(--border)] p-2 transition hover:border-[var(--gold)] hover:text-[var(--gold)]">
-                        <Heart className="size-5"
+                        className="shrink-0 cursor-pointer rounded-full border border-[var(--border)] p-1.5 transition hover:border-[var(--gold)] hover:text-[var(--gold)]">
+                        <Heart className="size-4"
                           fill={favorites.includes(activeBook.id) ? "currentColor" : "none"} />
                       </button>
                     </div>
                     {activeBook.description ? (
-                      <p className="mt-2 hidden text-[15px] leading-snug opacity-80 sm:block">
+                      <p className="mt-1.5 line-clamp-2 hidden text-sm leading-snug opacity-80 sm:block">
                         {activeBook.description}
                       </p>
                     ) : null}
-                    <div className="mt-3 flex flex-wrap items-center gap-3">
+                    <div className="mt-2.5 flex flex-wrap items-center gap-2.5">
                       <button type="button"
                         onClick={() => shelfRef.current?.focusBook(activeIndex)}
-                        className="flex cursor-pointer items-center gap-2 rounded border border-[var(--gold)] bg-[var(--gold)]/10 px-4 py-2 font-display tracking-widest text-[var(--gold)] uppercase transition hover:bg-[var(--gold)]/20">
-                        <BookOpen className="size-4" />
+                        className="flex cursor-pointer items-center gap-1.5 rounded border border-[var(--gold)] bg-[var(--gold)]/10 px-3 py-1.5 font-display text-xs tracking-widest text-[var(--gold)] uppercase transition hover:bg-[var(--gold)]/20">
+                        <BookOpen className="size-3.5" />
                         {progress[activeBook.id] && progress[activeBook.id]!.page > 1
                           ? `Continuar · pág. ${progress[activeBook.id]!.page}`
                           : "Ler"}
                       </button>
-                      <span className="text-xs opacity-55">
+                      <span className="text-[11px] opacity-55">
                         {Math.min(activeIndex + 1, filtered.length)} de {filtered.length} volumes ·
                         arraste, role ou use ← → · clique no livro para abrir
                       </span>
