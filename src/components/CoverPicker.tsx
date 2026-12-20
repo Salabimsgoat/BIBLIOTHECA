@@ -24,19 +24,24 @@ export function CoverPicker({
   const [candidates, setCandidates] = useState<CoverCandidate[]>([]);
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
+  const [searchNotice, setSearchNotice] = useState<string | null>(null);
   const [pastedUrl, setPastedUrl] = useState("");
   const preview = coverPreviewUrl(choice);
 
   const runSearch = async () => {
     setSearching(true);
     setSearchError(null);
+    setSearchNotice(null);
     try {
-      const { candidates: found, errors } = await searchCovers(title, author);
+      const { candidates: found, errors, notices } = await searchCovers(title, author);
       setCandidates(found);
+      // Falha de UMA fonte (ex.: Google Books 429) é só aviso discreto;
+      // erro mesmo, só se todas as fontes falharem.
+      if (notices.length) setSearchNotice(notices.join(" "));
       if (!found.length) {
         setSearchError(
           errors.length
-            ? `Busca falhou: ${errors.join(" · ")}`
+            ? `Busca falhou: ${errors.join(" · ")} Tente de novo em instantes, cole uma URL ou envie uma imagem.`
             : "Nenhuma capa encontrada para esse título/autor. Tente colar uma URL ou enviar uma imagem.",
         );
       }
@@ -137,6 +142,9 @@ export function CoverPicker({
 
       {searchError ? (
         <p role="alert" className="mt-2 text-xs text-red-200">{searchError}</p>
+      ) : null}
+      {searchNotice ? (
+        <p className="mt-2 text-xs opacity-60">{searchNotice}</p>
       ) : null}
 
       {candidates.length ? (

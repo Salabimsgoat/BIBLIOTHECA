@@ -200,6 +200,22 @@ create policy bookmarks_own
   using (user_id = auth.uid())
   with check (user_id = auth.uid());
 
+-- ----------------------------------------------------------------------------
+-- GRANTs: sem eles o papel `authenticated` nem chega ao RLS e o insert do
+-- painel admin morre com "permission denied for table books". O RLS acima
+-- continua sendo a trava de verdade (quem pode o quê, linha a linha);
+-- o grant só abre a porta da tabela para usuário logado. `anon` não ganha
+-- nada: catálogo e biblioteca pessoal exigem login Discord.
+-- Projeto já criado sem os grants: rode
+-- supabase/migrations/20261220020000_grants.sql (idempotente).
+-- ----------------------------------------------------------------------------
+grant select on public.admins to authenticated;
+grant select, insert, update, delete on public.books to authenticated;
+grant select, insert, update, delete on public.favorites to authenticated;
+grant select, insert, update, delete on public.reading_progress to authenticated;
+grant select, insert, update, delete on public.bookmarks to authenticated;
+grant execute on function public.is_admin() to authenticated;
+
 -- ============================================================================
 -- Supabase Storage: bucket privado "books" (PDFs e capas).
 -- Mesmo conteúdo de supabase/storage.sql (para rodar sozinho num projeto

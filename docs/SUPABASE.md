@@ -38,6 +38,10 @@ Este é o caminho principal, sem hospedar backend próprio:
    > Projeto que já rodou o schema antes do Storage existir: rode só
    > [`supabase/storage.sql`](../supabase/storage.sql) (idempotente) para
    > criar o bucket + policies.
+   > Projeto criado antes dos GRANTs (upload recusado com
+   > `permission denied for table books`): rode
+   > [`supabase/migrations/20261220020000_grants.sql`](../supabase/migrations/20261220020000_grants.sql)
+   > (idempotente) — sem grant, o papel `authenticated` nem chega ao RLS.
 3. Insira o **seu Discord ID** como admin (nova query):
 
    ```sql
