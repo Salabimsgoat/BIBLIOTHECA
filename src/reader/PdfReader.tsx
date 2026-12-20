@@ -6,6 +6,7 @@ import {
 import type { LibraryBook } from "../lib/library";
 import { openPdf, type PdfDocument } from "../lib/pdf";
 import { flipDurationMs, flipTarget, leafPages } from "./flip-motion";
+import { OPEN_TIMEOUTS, friendlyOpenError, withTimeout } from "./open-volume";
 
 /**
  * Leitor PDF real (PDF.js) com virada de página própria em CSS 3D.
@@ -28,6 +29,8 @@ function spreadStart(page: number): number {
 
 function PageCanvas({ doc, page, width }: { doc: PdfDocument; page: number; width: number }) {
   const ref = useRef<HTMLCanvasElement>(null);
+  const [failed, setFailed] = useState(false);
+  const [retry, setRetry] = useState(0);
   useEffect(() => {
     let cancelled = false;
     let renderTask: { cancel: () => void; promise: Promise<unknown> } | null = null;
@@ -47,15 +50,27 @@ function PageCanvas({ doc, page, width }: { doc: PdfDocument; page: number; widt
         renderTask = pdfPage.render({ canvas, canvasContext: ctx, viewport });
         await renderTask.promise;
         pdfPage.cleanup();
-      } catch {
-        /* render cancelado ao virar a página */
+      } catch (e) {
+        // Cancelamento ao virar a página é normal; o resto não pode virar
+        // página em branco muda — mostra aviso com nova tentativa.
+        const name = e instanceof Error ? e.name : "";
+        if (!cancelled && name !== "RenderingCancelledException") setFailed(true);
       }
     })();
     return () => {
       cancelled = true;
       renderTask?.cancel();
     };
-  }, [doc, page, width]);
+  }, [doc, page, width, retry]);
+  if (failed) {
+    return (
+      <button type="button" onClick={() => { setFailed(false); setRetry((r) => r + 1); }}
+        style={{ width, height: width / 0.707 }}
+        className="flex cursor-pointer items-center justify-center bg-[#f7f0dd] px-4 text-center text-sm text-[#55452f]">
+        Esta página não renderizou. Toque para tentar de novo.
+      </button>
+    );
+  }
   return <canvas ref={ref} style={{ width }} className="block h-auto bg-[#f7f0dd]" />;
 }
 
@@ -116,6 +131,8 @@ export function PdfReader({
   const [fullscreenNote, setFullscreenNote] = useState<string | null>(null);
   const [flip, setFlip] = useState<{ dir: 1 | -1; front: number; back: number | null; key: number; duration: number } | null>(null);
   const [pageInput, setPageInput] = useState("1");
+  const [attempt, setAttempt] = useState(0);
+  const [slow, setSlow] = useState(false);
 
   const rootRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
@@ -139,11 +156,15 @@ export function PdfReader({
   useEffect(() => {
     let cancelled = false;
     let loaded: PdfDocument | null = null;
-    setDoc(null); setError(null); setOutline(null); setHits([]);
+    setDoc(null); setError(null); setOutline(null); setHits([]); setSlow(false);
+    const slowTimer = window.setTimeout(() => setSlow(true), OPEN_TIMEOUTS.slowNotice);
     (async () => {
       try {
-        const data = await loadRef.current();
-        loaded = await openPdf(data);
+        const data = await withTimeout(
+          loadRef.current(), OPEN_TIMEOUTS.download, "baixar o PDF",
+        );
+        if (cancelled) return;
+        loaded = await withTimeout(openPdf(data), OPEN_TIMEOUTS.parse, "abrir o PDF");
         if (cancelled) { await loaded.loadingTask.destroy(); return; }
         const first = await loaded.getPage(1);
         const vp = first.getViewport({ scale: 1 });
@@ -153,17 +174,18 @@ export function PdfReader({
         setPage(window.innerWidth >= 820 ? spreadStart(start) : start);
         setDoc(loaded);
       } catch (e) {
-        if (!cancelled) {
-          setError(e instanceof Error ? e.message : "Não foi possível abrir este PDF.");
-        }
+        if (!cancelled) setError(friendlyOpenError(e));
+      } finally {
+        window.clearTimeout(slowTimer);
       }
     })();
     return () => {
       cancelled = true;
+      window.clearTimeout(slowTimer);
       if (loaded) void loaded.loadingTask.destroy();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [book.id]);
+  }, [book.id, attempt]);
 
   /* medir o palco */
   useEffect(() => {
@@ -508,16 +530,35 @@ export function PdfReader({
           }}
         >
           {error ? (
-            <div className="max-w-md text-center">
+            <div role="alert" className="max-w-md text-center">
               <p className="font-display text-lg text-[var(--gold)]">Não foi possível abrir este volume</p>
               <p className="mt-2 text-sm opacity-70">{error}</p>
+              <div className="mt-4 flex flex-wrap justify-center gap-2">
+                <button type="button" onClick={() => setAttempt((a) => a + 1)}
+                  className="cursor-pointer rounded border border-[var(--gold)] bg-[var(--gold)]/10 px-4 py-2 text-[var(--gold)]">
+                  Tentar de novo
+                </button>
+                <button type="button" onClick={onClose}
+                  className="cursor-pointer rounded border border-[var(--border)] px-4 py-2">
+                  Voltar à estante
+                </button>
+              </div>
+            </div>
+          ) : !doc ? (
+            <div role="status" className="max-w-md text-center">
+              <p className="animate-pulse font-display text-lg tracking-widest text-[var(--gold)]">
+                Abrindo volume…
+              </p>
+              <p className="mt-2 text-sm opacity-70">
+                {slow
+                  ? "Está demorando mais que o normal — PDF pesado ou conexão lenta. Se passar de um minuto, interrompo e ofereço nova tentativa."
+                  : "Baixando o PDF do acervo e preparando as páginas."}
+              </p>
               <button type="button" onClick={onClose}
-                className="mt-4 cursor-pointer rounded border border-[var(--gold)] px-4 py-2 text-[var(--gold)]">
+                className="mt-4 cursor-pointer rounded border border-[var(--border)] px-4 py-2 text-sm">
                 Voltar à estante
               </button>
             </div>
-          ) : !doc ? (
-            <p className="tracking-widest text-[var(--gold)]">Abrindo o volume…</p>
           ) : (
             <div className="relative flex items-start justify-center"
               style={{ perspective: "2200px" }}>

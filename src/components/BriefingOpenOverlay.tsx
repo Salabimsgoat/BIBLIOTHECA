@@ -1,4 +1,4 @@
-import type { CSSProperties, ReactNode } from "react";
+import { Component, type CSSProperties, type ReactNode } from "react";
 import type { BookOpenTransition, ShelfMode } from "../shelf/BriefingShelfEngine";
 
 /**
@@ -77,7 +77,49 @@ export function BriefingOpenOverlay({
         <div className="flex min-h-0 flex-1 flex-col" style={{ opacity: contentOpacity }}>
           {children}
         </div>
+        {/* Nunca painel escuro mudo: enquanto o conteúdo ainda está
+            transparente na transição, o aviso fica visível por cima. */}
+        {mode === "focusing" && contentOpacity < 1 ? (
+          <p role="status"
+            className="pointer-events-none absolute inset-0 flex items-center justify-center font-display tracking-widest text-[var(--gold)]">
+            Abrindo volume…
+          </p>
+        ) : null}
       </div>
     </div>
   );
+}
+
+/**
+ * Se o chunk do leitor (lazy) falhar ao baixar, o Suspense sozinho
+ * derrubaria a tela inteira. Aqui vira aviso com saída — nunca preto mudo.
+ */
+export class ReaderErrorBoundary extends Component<
+  { onClose: () => void; children: ReactNode },
+  { failed: boolean }
+> {
+  state = { failed: false };
+  static getDerivedStateFromError() { return { failed: true }; }
+  render() {
+    if (!this.state.failed) return this.props.children;
+    return (
+      <div role="alert" className="flex flex-1 flex-col items-center justify-center px-6 text-center">
+        <p className="font-display text-lg text-[var(--gold)]">O leitor não carregou</p>
+        <p className="mt-2 max-w-md text-sm opacity-70">
+          Falha ao baixar o leitor de PDF — pode ser a conexão. Recarregue a
+          página ou volte à estante e tente abrir de novo.
+        </p>
+        <div className="mt-4 flex flex-wrap justify-center gap-2">
+          <button type="button" onClick={() => window.location.reload()}
+            className="cursor-pointer rounded border border-[var(--gold)] bg-[var(--gold)]/10 px-4 py-2 text-[var(--gold)]">
+            Recarregar a página
+          </button>
+          <button type="button" onClick={this.props.onClose}
+            className="cursor-pointer rounded border border-[var(--border)] px-4 py-2">
+            Voltar à estante
+          </button>
+        </div>
+      </div>
+    );
+  }
 }

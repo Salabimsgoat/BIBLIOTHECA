@@ -3,7 +3,7 @@ import { BookOpen, Heart, LogIn, LogOut, Search, Settings, Upload } from "lucide
 import {
   BriefingBookshelf, type BriefingBookshelfHandle,
 } from "./components/BriefingBookshelf";
-import { BriefingOpenOverlay } from "./components/BriefingOpenOverlay";
+import { BriefingOpenOverlay, ReaderErrorBoundary } from "./components/BriefingOpenOverlay";
 import type {
   AdminActions, DriveFolder, DriveStatus,
 } from "./components/AdminPanel";
@@ -32,6 +32,7 @@ import {
   syncPersonalLibrary, type SessionProfile,
 } from "./lib/supabase";
 import { captureAuthErrorFromUrl } from "./lib/auth-error";
+import { OPEN_TIMEOUTS, isRetryableDownloadStatus } from "./reader/open-volume";
 import type { BookOpenTransition, ShelfMode } from "./shelf/BriefingShelfEngine";
 
 // Backend (login Discord + Drive universal). Em dev, o padrão é o servidor
@@ -661,14 +662,28 @@ export default function App() {
       if (!blob) throw new Error("Arquivo não encontrado no IndexedDB deste navegador.");
       return blob.arrayBuffer();
     }
+    const fetchPdf = async (url: string, init?: RequestInit) => {
+      const controller = new AbortController();
+      const timer = window.setTimeout(() => controller.abort(), OPEN_TIMEOUTS.download);
+      try {
+        return await fetch(url, { ...init, signal: controller.signal });
+      } finally {
+        window.clearTimeout(timer);
+      }
+    };
     if (book.source === "supabase" && book.storagePath) {
-      const url = await signedPdfUrl(book.storagePath);
-      const res = await fetch(url);
-      if (!res.ok) throw new Error(`Falha ao baixar o PDF (${res.status}).`);
-      return res.arrayBuffer();
+      // Link assinado pode expirar/ser recusado: gera outro e tenta 1x mais.
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const url = await signedPdfUrl(book.storagePath);
+        const res = await fetchPdf(url);
+        if (res.ok) return res.arrayBuffer();
+        if (attempt === 0 && isRetryableDownloadStatus(res.status)) continue;
+        throw new Error(`Falha ao baixar o PDF (${res.status}).`);
+      }
+      throw new Error("Falha ao baixar o PDF.");
     }
     if (!book.pdfUrl) throw new Error("Este volume não tem arquivo associado.");
-    const res = await fetch(book.pdfUrl, { credentials: "include" });
+    const res = await fetchPdf(book.pdfUrl, { credentials: "include" });
     if (!res.ok) throw new Error(`Falha ao baixar o PDF (${res.status}).`);
     return res.arrayBuffer();
   }, []);
@@ -676,6 +691,17 @@ export default function App() {
   const toggleFavorite = useCallback((id: string) => {
     setFavorites((prev) => (prev.includes(id) ? prev.filter((f) => f !== id) : [...prev, id]));
   }, []);
+
+  // Esc sempre devolve à estante, mesmo durante a transição ou se o
+  // chunk do leitor ainda estiver baixando (antes, só o leitor ouvia).
+  useEffect(() => {
+    if (!isReading) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") shelfRef.current?.returnToShelf();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [isReading]);
 
   const themeVars = {
     "--bg": theme.bg,
@@ -1021,7 +1047,16 @@ export default function App() {
                 ) : null}
                 {openBook && isReading ? (
                   <BriefingOpenOverlay mode={mode} transition={transition}>
-                    <Suspense fallback={<p className="p-10 text-center tracking-widest text-[var(--gold)]">Abrindo o volume…</p>}>
+                    <ReaderErrorBoundary onClose={() => shelfRef.current?.returnToShelf()}>
+                    <Suspense fallback={(
+                      <div role="status" className="flex flex-1 flex-col items-center justify-center px-6 text-center">
+                        <p className="animate-pulse font-display tracking-widest text-[var(--gold)]">Abrindo volume…</p>
+                        <button type="button" onClick={() => shelfRef.current?.returnToShelf()}
+                          className="mt-4 cursor-pointer rounded border border-[var(--border)] px-4 py-2 text-sm">
+                          Voltar à estante
+                        </button>
+                      </div>
+                    )}>
                     <PdfReader
                       book={openBook}
                       loadData={() => loadBookData(openBook)}
@@ -1049,6 +1084,7 @@ export default function App() {
                       onClose={() => shelfRef.current?.returnToShelf()}
                     />
                     </Suspense>
+                    </ReaderErrorBoundary>
                   </BriefingOpenOverlay>
                 ) : null}
               </>
