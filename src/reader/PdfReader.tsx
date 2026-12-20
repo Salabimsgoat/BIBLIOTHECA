@@ -5,6 +5,7 @@ import {
 } from "lucide-react";
 import type { LibraryBook } from "../lib/library";
 import { openPdf, type PdfDocument } from "../lib/pdf";
+import { flipDurationMs, flipTarget, leafPages } from "./flip-motion";
 
 /**
  * Leitor PDF real (PDF.js) com virada de página própria em CSS 3D.
@@ -58,10 +59,10 @@ function PageCanvas({ doc, page, width }: { doc: PdfDocument; page: number; widt
   return <canvas ref={ref} style={{ width }} className="block h-auto bg-[#f7f0dd]" />;
 }
 
-function paperSound() {
+function paperSound(flipMs = 880) {
   try {
     const ctx = new AudioContext();
-    const duration = 0.28;
+    const duration = Math.max(0.18, (flipMs / 1000) * 0.82);
     const buffer = ctx.createBuffer(1, ctx.sampleRate * duration, ctx.sampleRate);
     const data = buffer.getChannelData(0);
     for (let i = 0; i < data.length; i++) {
@@ -71,9 +72,15 @@ function paperSound() {
     source.buffer = buffer;
     const filter = ctx.createBiquadFilter();
     filter.type = "bandpass";
-    filter.frequency.value = 1400;
+    filter.Q.value = 0.9;
+    // o chiado acompanha a folha: sobe ao levantar, cai no pouso
+    filter.frequency.setValueAtTime(750, ctx.currentTime);
+    filter.frequency.exponentialRampToValueAtTime(1900, ctx.currentTime + duration * 0.45);
+    filter.frequency.exponentialRampToValueAtTime(620, ctx.currentTime + duration);
     const gain = ctx.createGain();
-    gain.gain.value = 0.12;
+    gain.gain.setValueAtTime(0.0001, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.14, ctx.currentTime + duration * 0.35);
+    gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + duration);
     source.connect(filter).connect(gain).connect(ctx.destination);
     source.start();
     source.onended = () => void ctx.close();
@@ -107,7 +114,7 @@ export function PdfReader({
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [immersive, setImmersive] = useState(false); // fallback sem Fullscreen API
   const [fullscreenNote, setFullscreenNote] = useState<string | null>(null);
-  const [flip, setFlip] = useState<{ dir: 1 | -1; page: number; key: number } | null>(null);
+  const [flip, setFlip] = useState<{ dir: 1 | -1; front: number; back: number | null; key: number; duration: number } | null>(null);
   const [pageInput, setPageInput] = useState("1");
 
   const rootRef = useRef<HTMLDivElement>(null);
@@ -116,6 +123,10 @@ export function PdfReader({
   loadRef.current = loadData;
   const touchX = useRef<number | null>(null);
   const searchCancel = useRef(0);
+  const flipBusy = useRef(false);
+  const flipQueue = useRef<Array<1 | -1>>([]);
+  const flipTimer = useRef<number | null>(null);
+  const liveRef = useRef({ page: 1, spread: false, total: 0, sound: false, doc: false });
 
   const spread = stage.w >= 820;
   const visiblePages = useMemo(() => {
@@ -176,26 +187,50 @@ export function PdfReader({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [page, total]);
 
+  liveRef.current = { page, spread, total, sound, doc: !!doc };
+
   const goTo = useCallback((target: number) => {
+    flipQueue.current = [];
+    if (flipTimer.current) window.clearTimeout(flipTimer.current);
+    flipBusy.current = false;
+    setFlip(null);
     const clamped = Math.min(Math.max(target, 1), Math.max(total, 1));
     setPage(spread ? spreadStart(clamped) : clamped);
   }, [spread, total]);
 
   const turn = useCallback((dir: 1 | -1) => {
-    if (!doc) return;
-    let target: number;
-    if (!spread) target = page + dir;
-    else if (dir > 0) target = page === 1 ? 2 : page + 2;
-    else target = page <= 2 ? 1 : page - 2;
-    if (target < 1 || target > total) return;
-    const leafPage = dir > 0
-      ? (spread && page > 1 && page + 1 <= total ? page + 1 : page)
-      : page;
-    setFlip({ dir, page: leafPage, key: Date.now() });
-    if (sound) paperSound();
-    setPage(spread ? spreadStart(target) : target);
-    window.setTimeout(() => setFlip(null), 640);
-  }, [doc, page, spread, total, sound]);
+    if (!liveRef.current.doc) return;
+    if (flipBusy.current) {
+      // rajada de cliques: enfileira (com teto) e acelera as próximas
+      if (flipQueue.current.length < 8) flipQueue.current.push(dir);
+      return;
+    }
+    const start = (d: 1 | -1, queuedAhead: number) => {
+      const live = liveRef.current;
+      const target = flipTarget(d, live.page, live.spread);
+      if (target < 1 || target > live.total) {
+        const next = flipQueue.current.shift();
+        if (next) start(next, flipQueue.current.length);
+        return;
+      }
+      const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      const duration = flipDurationMs(queuedAhead, reduced);
+      const leaf = leafPages(d, live.page, target, live.spread, live.total);
+      flipBusy.current = true;
+      setFlip({ dir: d, front: leaf.front, back: leaf.back, key: Date.now() + Math.random(), duration });
+      if (live.sound && !reduced) paperSound(duration);
+      const landed = live.spread ? spreadStart(target) : target;
+      liveRef.current = { ...live, page: landed };
+      setPage(landed);
+      flipTimer.current = window.setTimeout(() => {
+        flipBusy.current = false;
+        setFlip(null);
+        const next = flipQueue.current.shift();
+        if (next) start(next, flipQueue.current.length + 1);
+      }, duration + 40);
+    };
+    start(dir, 0);
+  }, []);
 
   /* teclado */
   useEffect(() => {
@@ -495,19 +530,47 @@ export function PdfReader({
                   <PageCanvas doc={doc} page={p} width={pageWidth} />
                 </div>
               ))}
-              {/* folha virando */}
+              {/* sombra projetada + folha virando (frente e verso) */}
               {flip ? (
-                <div key={flip.key}
-                  className={`pointer-events-none absolute top-0 z-20 shadow-[0_24px_60px_rgba(0,0,0,0.6)] ${flip.dir > 0 ? "flip-next" : "flip-prev"}`}
-                  style={{
-                    width: pageWidth,
-                    left: flip.dir > 0 && spread && visiblePages.length === 2 ? pageWidth : 0,
-                    transformOrigin: flip.dir > 0 ? "left center" : "right center",
-                  }}>
-                  <PageCanvas doc={doc} page={flip.page} width={pageWidth} />
-                  <div className="absolute inset-0 bg-gradient-to-r from-black/25 via-transparent to-black/10" />
-                </div>
+                <>
+                  <div key={`cast-${flip.key}`} aria-hidden
+                    className={`flip-cast z-[15] ${flip.dir > 0 ? "flip-cast-next" : "flip-cast-prev"}`}
+                    style={{
+                      width: pageWidth,
+                      left: spread && visiblePages.length === 2
+                        ? (flip.dir > 0 ? 0 : pageWidth)
+                        : 0,
+                      animationDuration: `${flip.duration}ms`,
+                    }} />
+                  <div key={flip.key} aria-hidden
+                    className={`flip-leaf pointer-events-none absolute top-0 z-20 shadow-[0_30px_70px_rgba(0,0,0,0.55)] ${flip.dir > 0 ? "flip-next" : "flip-prev"}`}
+                    style={{
+                      width: pageWidth,
+                      height: pageWidth / aspect,
+                      left: flip.dir > 0 && spread && visiblePages.length === 2 ? pageWidth : 0,
+                      transformOrigin: flip.dir > 0 ? "left center" : "right center",
+                      animationDuration: `${flip.duration}ms`,
+                    }}>
+                    <div className="flip-face">
+                      <PageCanvas doc={doc} page={flip.front} width={pageWidth} />
+                      <div className="flip-shade flip-shade-front" style={{ animationDuration: `${flip.duration}ms` }} />
+                    </div>
+                    <div className="flip-face flip-face-back">
+                      {flip.back ? (
+                        <PageCanvas doc={doc} page={flip.back} width={pageWidth} />
+                      ) : (
+                        <div className="h-full w-full bg-[#f7f0dd]" />
+                      )}
+                      <div className="flip-shade flip-shade-back" style={{ animationDuration: `${flip.duration}ms` }} />
+                    </div>
+                  </div>
+                </>
               ) : null}
+              {/* clicar nas bordas vira a página */}
+              <button type="button" aria-label="Página anterior" onClick={() => turn(-1)}
+                className="absolute inset-y-0 left-0 z-30 w-[11%] cursor-w-resize opacity-0" />
+              <button type="button" aria-label="Próxima página" onClick={() => turn(1)}
+                className="absolute inset-y-0 right-0 z-30 w-[11%] cursor-e-resize opacity-0" />
               {/* pré-renderização oculta da próxima dupla */}
               <div className="hidden" aria-hidden>
                 {prefetchPages.map((p) => (

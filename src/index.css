@@ -44,37 +44,129 @@ body {
   scrollbar-color: var(--border) transparent;
 }
 
-/* Virada de página do leitor (flip próprio, CSS 3D) */
-@keyframes bibliotheca-flip-next {
-  from {
-    transform: rotateY(0deg);
-  }
-  to {
-    transform: rotateY(-178deg);
-  }
-}
-@keyframes bibliotheca-flip-prev {
-  from {
-    transform: rotateY(0deg);
-  }
-  to {
-    transform: rotateY(178deg);
-  }
+/*
+ * Virada de página do leitor — flipbook cinematográfico (CSS 3D próprio).
+ * Folha com frente/verso, curvatura simulada por gradiente, sombra dinâmica
+ * sobre a página de baixo e pouso com leve overshoot. Só transform/opacity.
+ * A duração vem inline (880ms isolada; encurta em rajada de cliques).
+ */
+.flip-leaf {
+  transform-style: preserve-3d;
+  will-change: transform;
 }
 .flip-next {
-  animation: bibliotheca-flip-next 0.62s cubic-bezier(0.3, 0.6, 0.4, 1) forwards;
-  backface-visibility: hidden;
-  transform-style: preserve-3d;
+  animation-name: bibliotheca-flip-next;
+  animation-timing-function: cubic-bezier(0.42, 0.04, 0.22, 1);
+  animation-fill-mode: forwards;
 }
 .flip-prev {
-  animation: bibliotheca-flip-prev 0.62s cubic-bezier(0.3, 0.6, 0.4, 1) forwards;
+  animation-name: bibliotheca-flip-prev;
+  animation-timing-function: cubic-bezier(0.42, 0.04, 0.22, 1);
+  animation-fill-mode: forwards;
+}
+/* Levanta devagar, acelera no meio, desacelera e assenta com overshoot. */
+@keyframes bibliotheca-flip-next {
+  0% { transform: rotateY(0deg) scale(1); }
+  16% { transform: rotateY(-30deg) scale(1.008); }
+  52% { transform: rotateY(-94deg) scale(1.02); }
+  80% { transform: rotateY(-156deg) scale(1.01); }
+  92% { transform: rotateY(-183deg) scale(1.002); }
+  100% { transform: rotateY(-180deg) scale(1); }
+}
+@keyframes bibliotheca-flip-prev {
+  0% { transform: rotateY(0deg) scale(1); }
+  16% { transform: rotateY(30deg) scale(1.008); }
+  52% { transform: rotateY(94deg) scale(1.02); }
+  80% { transform: rotateY(156deg) scale(1.01); }
+  92% { transform: rotateY(183deg) scale(1.002); }
+  100% { transform: rotateY(180deg) scale(1); }
+}
+.flip-face {
+  position: absolute;
+  inset: 0;
   backface-visibility: hidden;
-  transform-style: preserve-3d;
+  -webkit-backface-visibility: hidden;
+  overflow: hidden;
+  background: #f7f0dd;
+}
+.flip-face-back {
+  transform: rotateY(180deg);
+}
+/* Sombreamento/curvatura: frente escurece ao virar de costas para a luz;
+   verso nasce escuro e clareia no pouso. Brilho varre a dobra. */
+.flip-shade {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.flip-next .flip-shade-front,
+.flip-prev .flip-shade-front {
+  background:
+    linear-gradient(100deg, rgba(255, 244, 214, 0.35), transparent 42%),
+    linear-gradient(to left, rgba(43, 28, 12, 0.55), transparent 55%);
+  animation-name: bibliotheca-shade-front;
+  animation-timing-function: ease-in-out;
+  animation-fill-mode: forwards;
+}
+.flip-next .flip-shade-back,
+.flip-prev .flip-shade-back {
+  background:
+    linear-gradient(80deg, transparent 55%, rgba(255, 244, 214, 0.4)),
+    linear-gradient(to right, rgba(43, 28, 12, 0.6), transparent 60%);
+  animation-name: bibliotheca-shade-back;
+  animation-timing-function: ease-in-out;
+  animation-fill-mode: forwards;
+}
+@keyframes bibliotheca-shade-front {
+  0% { opacity: 0.15; }
+  45% { opacity: 1; }
+  55% { opacity: 1; }
+  100% { opacity: 1; }
+}
+@keyframes bibliotheca-shade-back {
+  0% { opacity: 1; }
+  50% { opacity: 1; }
+  85% { opacity: 0.35; }
+  100% { opacity: 0.08; }
+}
+/* Sombra que a folha projeta sobre a página de baixo, varrendo a dupla. */
+.flip-cast {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  pointer-events: none;
+  will-change: transform, opacity;
+}
+.flip-cast-next {
+  background: linear-gradient(to right, rgba(20, 12, 4, 0.55), rgba(20, 12, 4, 0.18) 55%, transparent);
+  animation-name: bibliotheca-cast-next;
+  animation-timing-function: cubic-bezier(0.42, 0.04, 0.22, 1);
+  animation-fill-mode: forwards;
+}
+.flip-cast-prev {
+  background: linear-gradient(to left, rgba(20, 12, 4, 0.55), rgba(20, 12, 4, 0.18) 55%, transparent);
+  animation-name: bibliotheca-cast-prev;
+  animation-timing-function: cubic-bezier(0.42, 0.04, 0.22, 1);
+  animation-fill-mode: forwards;
+}
+@keyframes bibliotheca-cast-next {
+  0% { opacity: 0; transform: translateX(46%) scaleX(0.35); }
+  30% { opacity: 0.85; }
+  58% { opacity: 1; transform: translateX(0) scaleX(1); }
+  100% { opacity: 0; transform: translateX(-24%) scaleX(0.7); }
+}
+@keyframes bibliotheca-cast-prev {
+  0% { opacity: 0; transform: translateX(-46%) scaleX(0.35); }
+  30% { opacity: 0.85; }
+  58% { opacity: 1; transform: translateX(0) scaleX(1); }
+  100% { opacity: 0; transform: translateX(24%) scaleX(0.7); }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .flip-next,
-  .flip-prev {
-    animation-duration: 0.01s;
+  .flip-prev,
+  .flip-shade,
+  .flip-cast {
+    animation-duration: 0.01s !important;
   }
 }
