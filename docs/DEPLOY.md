@@ -12,14 +12,17 @@ está escrito onde para.
 2. **Supabase como banco** — Auth Discord + Postgres (catálogo, admins,
    favoritos/progresso/marcadores) com RLS. Sem hospedar backend próprio.
    Guia: [`SUPABASE.md`](SUPABASE.md) · SQL: `../supabase/schema.sql`.
-3. **Cloudflare R2 para arquivos** — PDFs e capas em bucket privado
-   (10 GB grátis, egress zero), via Worker assinador em `../worker/`
-   (valida JWT do Supabase, confere admin, URLs assinadas curtas, CORS
-   restrito, importação de capa com anti-SSRF). Guia: [`R2.md`](R2.md).
+3. **Supabase Storage para arquivos** — PDFs e capas no bucket privado
+   `books` (1 GB grátis), signed URLs curtas após login, escrita só para
+   admin via RLS em `storage.objects` (`../supabase/storage.sql`). O
+   Cloudflare R2 saiu do caminho: exige cartão/PayPal para ativar (sem
+   Pix). Worker/R2 ficou legado/opcional em `../worker/` + [`R2.md`](R2.md)
+   para migrar quando precisar de armazenamento maior.
 4. **Capas** — padrão: extraída da 1ª página do PDF em boa resolução
    (estante 3D + detalhe). Alternativa: buscar na internet
    (Open Library/Google Books), colar URL ou enviar imagem; a escolhida é
-   importada para o R2, sem hotlink. Falha de extração → capa procedural
+   importada para o Storage pelo navegador, sem hotlink (CORS bloqueado
+   vira erro claro pedindo enviar a imagem). Falha de extração → capa procedural
    com aviso no admin.
 5. **UI** — cartão "título + Ler" reduzido (clamp responsivo, PC e celular)
    e botão de tela cheia rotulado no leitor (fallback imersivo honesto
@@ -27,20 +30,14 @@ está escrito onde para.
 
 ## O que falta o Yuri fazer (nesta ordem)
 
-1. Criar o projeto no **Supabase**, rodar `supabase/schema.sql` e inserir o
-   próprio Discord ID na tabela `admins`.
-2. Ativar o provedor **Discord** no Supabase Auth (app BIBLIOTHECA já
-   criado, Client ID `1584071782355435582`; o Client Secret é colado direto
-   no painel do Supabase) e cadastrar o callback
-   `https://<projeto>.supabase.co/auth/v1/callback` no Discord Developer
-   Portal + Site URL/redirects do site no Supabase.
-3. Criar conta **Cloudflare**, bucket R2 privado `bibliotheca-books`, CORS
-   do bucket e token de API com escopo no bucket.
-4. Publicar o **Worker** (`wrangler deploy` em `worker/`), com os secrets
-   do R2 só no Worker.
-5. Criar as variáveis de Actions `VITE_SUPABASE_URL`,
-   `VITE_SUPABASE_ANON_KEY` e `VITE_R2_WORKER_URL` e republicar.
-6. Logar com o Discord dele, abrir **Bibliotecário** e upar os primeiros
+1. ~~Criar o projeto no Supabase e rodar o schema~~ — **feito**
+   (projeto `bibliotheca`, São Paulo; provedor Discord ativado e salvo
+   pelo Yuri; callback cadastrado no Discord; Site URL/redirects salvos).
+2. Rodar `supabase/storage.sql` no SQL Editor (cria o bucket privado
+   `books` + policies) e inserir o próprio Discord ID na tabela `admins`.
+3. Criar as variáveis de Actions `VITE_SUPABASE_URL` e
+   `VITE_SUPABASE_ANON_KEY` e republicar.
+4. Logar com o Discord dele, abrir **Bibliotecário** e upar os primeiros
    PDFs. Testar com uma conta comum da comunidade (lê, não upa).
 
 Enquanto isso não acontece, o site público abre com a estante vazia e aviso
@@ -52,9 +49,8 @@ de configuração pendente — sem login/banco fingidos.
   Source: GitHub Actions; workflow roda typecheck + testes e builda com
   base `/BIBLIOTHECA/`). O workflow `.github/workflows/deploy-pages.yml`
   não sobe pela integração do GitHub (403 em workflows) — atualizar pelo
-  navegador quando ele mudar (mudanças desta rodada: removidas as etapas
-  Python/seed e `VITE_SEED_BOOKS`; adicionadas `VITE_SUPABASE_URL`,
-  `VITE_SUPABASE_ANON_KEY`, `VITE_R2_WORKER_URL`).
+  navegador quando ele mudar (mudança desta rodada: removida a variável
+  `VITE_R2_WORKER_URL` — o site não usa mais o Worker/R2).
 - Repositório: `Salabimsgoat/BIBLIOTHECA` (Yuri trocou o usuário do GitHub
   de Japa0808 para Salabimsgoat).
 
@@ -65,4 +61,8 @@ criados e testados localmente até a falta dos Client Secrets; pasta do
 Drive **BIBLIOTHECA ACERVO DIGITAL** definida; app Google em modo Teste
 (refresh token ~7 dias). Fica no repo como opção histórica
 (`DISCORD_E_DRIVE.md`, `GOOGLE_DRIVE.md`), sem precisar de hospedagem
-(Oracle/Fly avaliados e descartados em favor de Supabase + R2).
+(Oracle/Fly avaliados e descartados em favor do Supabase). O desenho
+Cloudflare R2 + Worker (`worker/`, `R2.md`) também é legado/opcional:
+foi tirado do caminho do site porque o R2 exige cartão/PayPal para
+ativar; serve de referência para migrar os arquivos quando o 1 GB do
+Storage apertar.

@@ -4,9 +4,10 @@
  * - Auth: login Discord via Supabase Auth (OAuth).
  * - Postgres: catálogo (books), admins e biblioteca pessoal
  *   (favorites / reading_progress / bookmarks), tudo com RLS.
- * - Arquivos: PDFs e capas vivem no Cloudflare R2 (bucket privado), com
- *   URLs assinadas pelo Worker em worker/ — ver src/lib/r2.ts e docs/R2.md.
- *   (Supabase Storage fica só como alternativa documentada no SQL.)
+ * - Arquivos: PDFs e capas vivem no Supabase Storage, bucket privado
+ *   "books", com signed URLs curtas — ver src/lib/storage.ts e
+ *   supabase/storage.sql. (Cloudflare R2/Worker ficou como legado
+ *   opcional para migração futura, fora do caminho do site.)
  *
  * Só a URL e a anon key (públicas) chegam ao frontend, via variáveis de
  * build VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY. A service_role NUNCA
@@ -17,9 +18,9 @@
 import { createClient, type SupabaseClient, type User } from "@supabase/supabase-js";
 import { colorForSeed, type LibraryBook, type ReadingProgress } from "./library";
 import {
-  deleteObject, importCoverToR2, putToR2, r2Configured, signedReadUrl,
-  R2_PENDING_MESSAGE,
-} from "./r2";
+  deleteFromStorage, fetchRemoteCover, signedStorageUrl, signedStorageUrls,
+  uploadToStorage,
+} from "./storage";
 import { coverExtension, type CoverChoice } from "./covers";
 
 const SUPABASE_URL = (import.meta.env?.VITE_SUPABASE_URL as string | undefined)
@@ -27,7 +28,6 @@ const SUPABASE_URL = (import.meta.env?.VITE_SUPABASE_URL as string | undefined)
 const SUPABASE_ANON_KEY = (import.meta.env?.VITE_SUPABASE_ANON_KEY as string | undefined)?.trim();
 
 export const supabaseConfigured = Boolean(SUPABASE_URL && SUPABASE_ANON_KEY);
-export { r2Configured };
 
 let client: SupabaseClient | null = null;
 export function getSupabase(): SupabaseClient {
@@ -92,7 +92,7 @@ export function mapBookRow(row: BookRow, coverUrl?: string | null): LibraryBook 
     openLibraryWorkKey: row.openlibrary_work_key ?? undefined,
     openLibraryEditionKey: row.openlibrary_edition_key ?? undefined,
     addedAt: row.created_at,
-    provenance: "Acervo da comunidade (Cloudflare R2 privado)",
+    provenance: "Acervo da comunidade (Supabase Storage privado)",
   };
 }
 
@@ -184,30 +184,18 @@ export async function fetchCatalog(): Promise<LibraryBook[]> {
   if (error) throw new Error(`Não consegui ler o catálogo: ${error.message}`);
   const rows = (data ?? []) as BookRow[];
 
-  // Capas (quando existem) via URLs assinadas do Worker/R2; sem Worker ou
-  // sem capa, a capa procedural assume — o catálogo não quebra por isso.
-  const coverUrls = new Map<string, string>();
-  if (r2Configured) {
-    await Promise.all(rows.map(async (row) => {
-      if (!row.cover_path) return;
-      try {
-        coverUrls.set(row.cover_path, await signedReadUrl(row.cover_path));
-      } catch { /* capa opcional */ }
-    }));
-  }
+  // Capas (quando existem) via signed URLs do Storage; sem capa ou com
+  // falha pontual, a capa procedural assume — o catálogo não quebra.
+  const coverPaths = rows.map((r) => r.cover_path).filter((p): p is string => Boolean(p));
+  const coverUrls = await signedStorageUrls(supabase, [...new Set(coverPaths)])
+    .catch(() => new Map<string, string>());
   return rows.map((row) =>
     mapBookRow(row, row.cover_path ? coverUrls.get(row.cover_path) : null));
 }
 
-/** URL assinada curta de leitura do PDF no R2 (Worker valida o login). */
+/** Signed URL curta de leitura do PDF no Storage (policy exige login). */
 export async function signedPdfUrl(storagePath: string): Promise<string> {
-  if (!r2Configured) {
-    throw new Error(
-      "Este livro está cadastrado, mas o armazenamento (R2/Worker) não está " +
-      `conectado nesta publicação. ${R2_PENDING_MESSAGE}`,
-    );
-  }
-  return signedReadUrl(storagePath);
+  return signedStorageUrl(getSupabase(), storagePath);
 }
 
 /* ---------------- biblioteca pessoal ---------------- */
@@ -317,20 +305,24 @@ function dataUrlToBlob(dataUrl: string): Blob {
   return new Blob([bytes], { type: mime });
 }
 
-/** Envia/importa a capa escolhida para o R2. Retorna a chave ou null. */
+/** Envia/importa a capa escolhida para o Storage. Retorna a chave ou null. */
 export async function uploadCoverChoice(
   choice: CoverChoice,
   bookId: string,
 ): Promise<string | null> {
   if (choice.kind === "none") return null;
   const coverPath = `covers/${bookId}.${coverExtension(choice)}`;
+  const supabase = getSupabase();
   if (choice.kind === "remote") {
-    // Importada pelo Worker (anti-SSRF, tipo/tamanho validados) — sem hotlink.
-    await importCoverToR2(choice.url, coverPath);
+    // Importada pelo navegador (tipo/tamanho validados) — sem hotlink.
+    // Se o site de origem bloquear CORS, fetchRemoteCover explica e pede
+    // para enviar a imagem do computador.
+    const blob = await fetchRemoteCover(choice.url);
+    await uploadToStorage(supabase, coverPath, blob, blob.type || "image/jpeg");
     return coverPath;
   }
   const blob = choice.kind === "file" ? choice.blob : dataUrlToBlob(choice.dataUrl);
-  await putToR2(coverPath, blob, blob.type || "image/jpeg");
+  await uploadToStorage(supabase, coverPath, blob, blob.type || "image/jpeg");
   return coverPath;
 }
 
@@ -343,9 +335,8 @@ export async function publishBook(
 ): Promise<LibraryBook> {
   const supabase = getSupabase();
   const id = crypto.randomUUID();
-  if (!r2Configured) throw new Error(R2_PENDING_MESSAGE);
   const storagePath = storagePathFor(file.name, id);
-  await putToR2(storagePath, file, "application/pdf", onProgress);
+  await uploadToStorage(supabase, storagePath, file, "application/pdf", onProgress);
 
   let coverPath: string | null = null;
   try {
@@ -354,7 +345,7 @@ export async function publishBook(
     // Capa escolhida da internet/arquivo que falhou: avisa em vez de
     // publicar sem a capa que o admin escolheu. Extraída do PDF é opcional.
     if (cover.kind === "remote" || cover.kind === "file") {
-      await deleteObject(storagePath).catch(() => undefined);
+      await deleteFromStorage(supabase, [storagePath]).catch(() => undefined);
       throw new Error(
         `Não consegui importar a capa escolhida: ${e instanceof Error ? e.message : "erro"}. ` +
         "O livro não foi publicado; tente outra capa.",
@@ -384,11 +375,9 @@ export async function publishBook(
     .select("*")
     .single();
   if (error) {
-    // Não deixa PDF órfão no R2 se o insert for recusado (ex.: RLS).
-    await Promise.allSettled([
-      deleteObject(storagePath),
-      ...(coverPath ? [deleteObject(coverPath)] : []),
-    ]);
+    // Não deixa PDF órfão no Storage se o insert for recusado (ex.: RLS).
+    await deleteFromStorage(supabase, [storagePath, ...(coverPath ? [coverPath] : [])])
+      .catch(() => undefined);
     throw new Error(
       `O PDF subiu, mas o cadastro foi recusado: ${error.message}. ` +
       "Confira se o seu Discord ID está na tabela admins (docs/SUPABASE.md).",
@@ -415,9 +404,7 @@ export async function updateBookRow(
 export async function deleteBookRow(book: LibraryBook): Promise<void> {
   const supabase = getSupabase();
   const paths = [book.storagePath, book.coverPath].filter((p): p is string => Boolean(p));
-  for (const path of paths) {
-    await deleteObject(path); // Worker confere admin; erro sobe com mensagem clara
-  }
+  await deleteFromStorage(supabase, paths); // policy exige admin; erro sobe claro
   const { error } = await supabase.from("books").delete().eq("id", book.id);
   if (error) throw new Error(`Não consegui excluir o cadastro: ${error.message}`);
 }
@@ -427,7 +414,6 @@ export async function updateBookCover(
   book: LibraryBook,
   cover: CoverChoice,
 ): Promise<void> {
-  if (!r2Configured) throw new Error(R2_PENDING_MESSAGE);
   const stamp = Date.now().toString(36);
   const newPath = cover.kind === "none"
     ? null
@@ -435,10 +421,10 @@ export async function updateBookCover(
   const { error } = await getSupabase()
     .from("books").update({ cover_path: newPath }).eq("id", book.id);
   if (error) {
-    if (newPath) await deleteObject(newPath).catch(() => undefined);
+    if (newPath) await deleteFromStorage(getSupabase(), [newPath]).catch(() => undefined);
     throw new Error(`Não consegui salvar a capa: ${error.message}`);
   }
   if (book.coverPath && book.coverPath !== newPath) {
-    await deleteObject(book.coverPath).catch(() => undefined);
+    await deleteFromStorage(getSupabase(), [book.coverPath]).catch(() => undefined);
   }
 }

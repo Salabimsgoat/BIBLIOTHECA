@@ -2,8 +2,9 @@
  * Capas de livro: padrão é a capa extraída do próprio PDF; a alternativa
  * é buscar na internet (Open Library Covers e Google Books, fontes
  * públicas sem chave), colar URL ou enviar imagem do computador. A imagem
- * escolhida é sempre IMPORTADA para o R2 (via Worker, com anti-SSRF) —
- * nunca hotlink, para a capa não quebrar quando o site de origem mudar.
+ * escolhida é sempre IMPORTADA para o Supabase Storage pelo navegador
+ * (tipo/tamanho validados; CORS bloqueado vira erro claro pedindo enviar
+ * a imagem) — nunca hotlink, para a capa não quebrar depois.
  */
 
 export type CoverChoice =
@@ -105,7 +106,7 @@ export async function searchCovers(
   return { candidates, errors };
 }
 
-/** Extensão segura para a chave da capa no R2 a partir da escolha. */
+/** Extensão segura para a chave da capa no Storage a partir da escolha. */
 export function coverExtension(choice: CoverChoice): string {
   if (choice.kind === "file") {
     if (choice.blob.type === "image/png") return "png";

@@ -12,7 +12,6 @@ import {
   CONFIDENT_SCORE, fetchWorkDescription, searchOpenLibrary, suggestCategory,
   type OpenLibraryMatch,
 } from "../lib/openlibrary";
-import { r2Configured, R2_PENDING_MESSAGE } from "../lib/r2";
 
 /**
  * Sala do bibliotecário (Supabase): só aparece para admin logado com
@@ -284,19 +283,13 @@ export function SupabaseAdmin({
           <p className="mx-auto mt-3 flex max-w-2xl items-center justify-center gap-2 text-sm opacity-80">
             <ShieldCheck className="size-4 shrink-0 text-[var(--gold)]" />
             Logado como {profile.displayName} (Discord{profile.discordId ? ` ${profile.discordId}` : ""}) —
-            admin no banco. Os PDFs vão para o Cloudflare R2 privado (via Worker assinador);
-            a comunidade lê com login Discord, em ordem alfabética.
+            admin no banco. Os PDFs e capas vão para o Supabase Storage
+            (bucket privado "books"); a comunidade lê com login Discord,
+            em ordem alfabética.
           </p>
         </header>
 
         <div className="grid gap-6">
-          {!r2Configured ? (
-            <p role="alert" className="rounded border border-[var(--gold)] bg-[var(--surface)]/80 px-4 py-3 text-sm">
-              <strong className="text-[var(--gold)]">Upload aguardando o R2.</strong>{" "}
-              {R2_PENDING_MESSAGE} Você já é admin no banco; falta só conectar o
-              armazenamento para publicar livros — nada é upado pela metade.
-            </p>
-          ) : null}
           <section className={sectionCls}>
             <h2 className="mb-4 flex items-center gap-2 font-display text-base tracking-[0.18em] text-[var(--gold)] uppercase">
               <Upload className="size-5" /> Upar livros para o acervo
@@ -580,7 +573,7 @@ function EditCover({
         {busy ? "Importando capa…" : "Aplicar capa escolhida"}
       </button>
       <span className="ml-3 text-xs opacity-60">
-        A capa atual aparece na prévia; buscar na internet importa a imagem para o R2.
+        A capa atual aparece na prévia; buscar na internet importa a imagem para o Storage.
       </span>
     </div>
   );

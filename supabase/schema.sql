@@ -7,10 +7,11 @@
 -- Arquitetura:
 --   * Supabase Auth  -> login Discord da comunidade.
 --   * Postgres (aqui) -> catálogo, admins, favoritos/progresso/marcadores.
---   * Cloudflare R2  -> PDFs e capas (bucket privado). A coluna
---     books.storage_path guarda a CHAVE do objeto no R2 (ex.:
---     "pdfs/<uuid>-dom-casmurro.pdf"); quem assina upload/leitura é o
---     Cloudflare Worker em worker/ — nenhum segredo vai para o frontend.
+--   * Supabase Storage -> PDFs e capas (bucket privado "books", criado
+--     no fim deste arquivo / em supabase/storage.sql). A coluna
+--     books.storage_path guarda a CHAVE do objeto no bucket (ex.:
+--     "pdfs/<uuid>-dom-casmurro.pdf"); leitura via signed URL curta.
+--     (Cloudflare R2/Worker ficou como legado opcional — docs/R2.md.)
 --   * O acervo começa VAZIO (decisão do bibliotecário): nenhum livro é
 --     semeado aqui. Quem povoa a estante é o admin, upando pelo painel.
 --
@@ -37,7 +38,7 @@ create table if not exists public.admins (
 );
 
 -- ----------------------------------------------------------------------------
--- Catálogo de livros. storage_path/cover_path são chaves no bucket R2.
+-- Catálogo de livros. storage_path/cover_path são chaves no bucket "books".
 -- ----------------------------------------------------------------------------
 create table if not exists public.books (
   id uuid primary key default gen_random_uuid(),
@@ -51,7 +52,7 @@ create table if not exists public.books (
   cover_path text,
   cover_color text,
   -- Referência externa (Open Library) p/ enriquecimento futuro; a estante
-  -- não depende dela: título/capa finais vivem aqui e no R2.
+  -- não depende dela: título/capa finais vivem aqui e no Storage.
   isbn text,
   openlibrary_work_key text,
   openlibrary_edition_key text,
@@ -200,10 +201,45 @@ create policy bookmarks_own
   with check (user_id = auth.uid());
 
 -- ============================================================================
--- Alternativa documentada (NÃO é o caminho principal): Supabase Storage.
--- O desenho atual guarda PDFs/capas no Cloudflare R2 (10 GB grátis, sem
--- egress cobrado) via Worker assinador — ver docs/R2.md. Se um dia quiser
--- voltar para o Storage do Supabase, crie um bucket PRIVADO chamado
--- `books` e policies equivalentes (select p/ autenticados, escrita só
--- is_admin()) em storage.objects. Nada disso é criado por este SQL.
+-- Supabase Storage: bucket privado "books" (PDFs e capas).
+-- Mesmo conteúdo de supabase/storage.sql (para rodar sozinho num projeto
+-- que já tem o schema). Bucket privado: logado lê via signed URL curta;
+-- só admin escreve. Limite do Free: 1 GB de arquivos.
 -- ============================================================================
+
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values (
+  'books', 'books', false, 52428800,
+  array['application/pdf', 'image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/avif']
+)
+on conflict (id) do update
+  set public = excluded.public,
+      file_size_limit = excluded.file_size_limit,
+      allowed_mime_types = excluded.allowed_mime_types;
+
+-- Leitura: qualquer usuário logado (a signed URL só nasce com sessão).
+drop policy if exists "books_select_authenticated" on storage.objects;
+create policy "books_select_authenticated"
+  on storage.objects for select
+  to authenticated
+  using (bucket_id = 'books');
+
+-- Escrita: só admin (is_admin confere o Discord ID do JWT contra admins).
+drop policy if exists "books_insert_admin" on storage.objects;
+create policy "books_insert_admin"
+  on storage.objects for insert
+  to authenticated
+  with check (bucket_id = 'books' and public.is_admin());
+
+drop policy if exists "books_update_admin" on storage.objects;
+create policy "books_update_admin"
+  on storage.objects for update
+  to authenticated
+  using (bucket_id = 'books' and public.is_admin())
+  with check (bucket_id = 'books' and public.is_admin());
+
+drop policy if exists "books_delete_admin" on storage.objects;
+create policy "books_delete_admin"
+  on storage.objects for delete
+  to authenticated
+  using (bucket_id = 'books' and public.is_admin());

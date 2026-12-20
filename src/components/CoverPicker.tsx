@@ -9,7 +9,7 @@ import {
  * Escolha da capa no painel admin.
  * Padrão: capa extraída da 1ª página do PDF. Alternativas: buscar na
  * internet (Open Library / Google Books), colar URL ou enviar imagem.
- * A escolhida é importada para o R2 ao publicar/salvar — sem hotlink.
+ * A escolhida é importada para o Supabase Storage ao publicar/salvar — sem hotlink.
  */
 export function CoverPicker({
   title, author, extractedDataUrl, choice, onChange, disabled,
@@ -49,8 +49,8 @@ export function CoverPicker({
 
   const sourceLabel =
     choice.kind === "extracted" ? "Capa extraída do PDF"
-    : choice.kind === "remote" ? "Capa da internet (será importada para o R2)"
-    : choice.kind === "file" ? "Imagem enviada do computador (vai para o R2)"
+    : choice.kind === "remote" ? "Capa da internet (será importada para o Storage)"
+    : choice.kind === "file" ? "Imagem enviada do computador (vai para o Storage)"
     : "Sem capa — cor procedural da estante";
 
   return (
